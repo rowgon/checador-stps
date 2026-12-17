@@ -61,6 +61,7 @@ export default function WorkerChecadorPage() {
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [events, setEvents] = useState<AttendanceEvent[]>([]);
   const [incidents, setIncidents] = useState<IncidentRecord[]>([]);
+  const [weeklyHoursByEmployee, setWeeklyHoursByEmployee] = useState<Record<string, number>>({});
 
   const [codeInput, setCodeInput] = useState('BS-001');
   const [activeCode, setActiveCode] = useState<string>('BS-001');
@@ -96,6 +97,7 @@ export default function WorkerChecadorPage() {
       setEmployees(data.employees);
       setEvents(data.events);
       setIncidents(data.incidents);
+      setWeeklyHoursByEmployee(data.weeklyHoursByEmployee ?? {});
     } catch {
       // Offline fallback keeps existing state
     }
@@ -238,6 +240,13 @@ export default function WorkerChecadorPage() {
     if (!activeEmployee) return [];
     return incidents.filter((i) => i.employeeId === activeEmployee.id);
   }, [incidents, activeEmployee]);
+
+  const myWeeklyHours = activeEmployee ? weeklyHoursByEmployee[activeEmployee.id] ?? 0 : 0;
+  const canUseOvertimeBonus = Boolean(
+    activeEmployee &&
+      activeEmployee.scheme === 'overtime_bonus' &&
+      myWeeklyHours >= activeEmployee.weeklyLimitHours
+  );
 
   const syncOfflineQueue = useCallback(async () => {
     if (!isOnline || offlineQueue.length === 0) return;
@@ -666,12 +675,21 @@ export default function WorkerChecadorPage() {
 
               <button
                 type="button"
-                disabled={submitting || !activeEmployee}
+                disabled={submitting || !activeEmployee || !canUseOvertimeBonus}
                 onClick={() => setOvertimePopupOpen(true)}
-                className="h-28 rounded-2xl bg-blue-600 hover:bg-blue-700 active:scale-[0.98] disabled:opacity-50 text-white p-4 flex flex-col items-center justify-center gap-2 shadow-sm transition-all cursor-pointer"
+                className="h-28 rounded-2xl bg-blue-600 hover:bg-blue-700 active:scale-[0.98] disabled:bg-slate-300 disabled:text-slate-600 disabled:cursor-not-allowed text-white p-4 flex flex-col items-center justify-center gap-1.5 shadow-sm transition-all cursor-pointer"
               >
                 <Award className="w-7 h-7" />
                 <span className="font-bold text-base">Bono / Extra</span>
+                <span className="text-[10px] font-medium leading-tight text-center opacity-90">
+                  {!activeEmployee
+                    ? '—'
+                    : activeEmployee.scheme !== 'overtime_bonus'
+                    ? 'Solo personal asignado'
+                    : myWeeklyHours < activeEmployee.weeklyLimitHours
+                    ? `Requiere ${activeEmployee.weeklyLimitHours}h (${myWeeklyHours}h)`
+                    : `Desbloqueado (${myWeeklyHours}h)`}
+                </span>
               </button>
             </section>
 

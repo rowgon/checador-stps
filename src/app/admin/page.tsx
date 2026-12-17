@@ -120,6 +120,7 @@ export default function AdminStpsPage() {
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [events, setEvents] = useState<AttendanceEvent[]>([]);
   const [incidents, setIncidents] = useState<IncidentRecord[]>([]);
+  const [weeklyHoursByEmployee, setWeeklyHoursByEmployee] = useState<Record<string, number>>({});
 
   const [tab, setTab] = useState<'report' | 'employees' | 'incidents' | 'qr' | 'employer'>('report');
   const [selectedDate, setSelectedDate] = useState<string>('');
@@ -147,6 +148,7 @@ export default function AdminStpsPage() {
     setEmployees(data.employees);
     setEvents(data.events);
     setIncidents(data.incidents);
+    setWeeklyHoursByEmployee(data.weeklyHoursByEmployee ?? {});
   }, []);
 
   useEffect(() => {
@@ -161,6 +163,7 @@ export default function AdminStpsPage() {
         setEmployees(data.employees);
         setEvents(data.events);
         setIncidents(data.incidents);
+        setWeeklyHoursByEmployee(data.weeklyHoursByEmployee ?? {});
       })
       .catch(() => {});
     return () => {
@@ -531,8 +534,9 @@ export default function AdminStpsPage() {
                     <th className="p-3">Cédula</th>
                     <th className="p-3">Trabajador / CURP</th>
                     <th className="p-3">Sede</th>
-                    <th className="p-3">Esquema</th>
+                    <th className="p-3">Esquema / Bono</th>
                     <th className="p-3">Tope Semanal</th>
+                    <th className="p-3">Avance Semana</th>
                     <th className="p-3">Dispositivo Antitrampa</th>
                   </tr>
                 </thead>
@@ -574,6 +578,18 @@ export default function AdminStpsPage() {
                           <option value={42}>42 h/sem</option>
                           <option value={40}>40 h/sem (Meta 2030)</option>
                         </select>
+                      </td>
+                      <td className="p-3 font-mono">
+                        <span
+                          className={[
+                            'px-2 py-0.5 rounded-full text-[11px] font-semibold',
+                            (weeklyHoursByEmployee[emp.id] ?? 0) >= emp.weeklyLimitHours
+                              ? 'bg-blue-100 text-blue-800'
+                              : 'bg-slate-100 text-slate-700',
+                          ].join(' ')}
+                        >
+                          {weeklyHoursByEmployee[emp.id] ?? 0}h / {emp.weeklyLimitHours}h
+                        </span>
                       </td>
                       <td className="p-3">
                         {emp.boundDeviceId ? (

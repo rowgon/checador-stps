@@ -343,6 +343,23 @@ export function appendAttendanceEvent(input: AppendAttendanceInput): {
 
   const employee = db.employees[empIdx];
 
+  if (input.eventType === 'overtime_bonus') {
+    if (employee.scheme !== 'overtime_bonus') {
+      return {
+        ok: false,
+        error:
+          'No estás asignado al esquema de Bono / Horas Extra en el panel administrativo.',
+      };
+    }
+    const weeklyWorked = computeWeeklyWorkedHours(employee.id, db.events);
+    if (weeklyWorked < employee.weeklyLimitHours) {
+      return {
+        ok: false,
+        error: `El botón Bono / Horas Extra se activa al cumplir tus ${employee.weeklyLimitHours}h semanales (llevas ${weeklyWorked}h).`,
+      };
+    }
+  }
+
   // Device binding anti-buddy-punching check
   if (employee.boundDeviceId && employee.boundDeviceId !== input.deviceId) {
     return {
@@ -428,6 +445,73 @@ export function appendAttendanceEvent(input: AppendAttendanceInput): {
   db.events.push(created);
   saveChecadorDB();
   return { ok: true, event: created, distanceMeters };
+}
+
+export function computeWeeklyWorkedHours(
+  employeeId: string,
+  events: AttendanceEvent[],
+  referenceDate: Date = new Date()
+): number {
+  const dayOfWeek = (referenceDate.getDay() + 6) % 7; // Monday = 0
+  const monday = new Date(referenceDate);
+  monday.setHours(0, 0, 0, 0);
+  monday.setDate(referenceDate.getDate() - dayOfWeek);
+  const mondayStr = monday.toISOString().slice(0, 10);
+  const todayStr = referenceDate.toISOString().slice(0, 10);
+
+  const empEvents = events.filter(
+    (e) => e.employeeId === employeeId && e.dateStr >= mondayStr && e.dateStr <= todayStr
+  );
+
+  const byDate = new Map<string, AttendanceEvent[]>();
+  for (const ev of empEvents) {
+    const arr = byDate.get(ev.dateStr) ?? [];
+    arr.push(ev);
+    byDate.set(ev.dateStr, arr);
+  }
+
+  let totalHours = 0;
+  for (const [dateStr, dayEvts] of byDate.entries()) {
+    const sorted = [...dayEvts].sort((a, b) => a.serverTimestamp.localeCompare(b.serverTimestamp));
+    const entry = sorted.find((e) => e.eventType === 'entry');
+    if (!entry) continue;
+
+    const lunchStart = sorted.find((e) => e.eventType === 'lunch_start');
+    const lunchEnd = sorted.find((e) => e.eventType === 'lunch_end');
+    const exit = [...sorted]
+      .reverse()
+      .find((e) => e.eventType === 'exit' || e.eventType === 'overtime_bonus');
+
+    let lunchMs = 0;
+    if (lunchStart && lunchEnd) {
+      lunchMs = Math.max(
+        0,
+        new Date(lunchEnd.serverTimestamp).getTime() -
+          new Date(lunchStart.serverTimestamp).getTime()
+      );
+    } else if (lunchStart && !lunchEnd && dateStr === todayStr) {
+      lunchMs = Math.max(
+        0,
+        referenceDate.getTime() - new Date(lunchStart.serverTimestamp).getTime()
+      );
+    }
+
+    const endMs = exit
+      ? new Date(exit.serverTimestamp).getTime()
+      : dateStr === todayStr
+      ? referenceDate.getTime()
+      : 0;
+
+    if (endMs > 0) {
+      const netHours = Math.max(
+        0,
+        (endMs - new Date(entry.serverTimestamp).getTime() - lunchMs) / 3600000
+      );
+      totalHours += netHours;
+    }
+  }
+
+  return Number(totalHours.toFixed(2));
 }
 
 export function computeDailySummaries(

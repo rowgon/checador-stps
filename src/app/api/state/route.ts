@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { getChecadorDB } from '@/lib/stpsDb';
+import { computeWeeklyWorkedHours, getChecadorDB } from '@/lib/stpsDb';
 
 export async function GET(req: Request) {
   const db = getChecadorDB();
@@ -14,11 +14,17 @@ export async function GET(req: Request) {
     ? db.incidents.filter((i) => i.employeeId === employeeId)
     : db.incidents;
 
+  const weeklyHoursByEmployee: Record<string, number> = {};
+  for (const emp of db.employees) {
+    weeklyHoursByEmployee[emp.id] = computeWeeklyWorkedHours(emp.id, db.events);
+  }
+
   return NextResponse.json({
     employer: db.employer,
     branches: db.branches,
     employees: db.employees,
     events,
     incidents,
+    weeklyHoursByEmployee,
   });
 }
