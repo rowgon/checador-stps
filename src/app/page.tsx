@@ -21,6 +21,8 @@ import {
   WifiOff,
 } from 'lucide-react';
 import { formatDistance, haversineMeters } from '@/lib/geo';
+import { computeWorkerWeekSeries } from '@/lib/hoursHelpers';
+import { WorkerWeeklyChart } from '@/components/HoursCharts';
 import type {
   AttendanceEvent,
   AttendanceEventType,
@@ -259,6 +261,10 @@ export default function WorkerChecadorPage() {
   }, [incidents, activeEmployee]);
 
   const myWeeklyHours = activeEmployee ? weeklyHoursByEmployee[activeEmployee.id] ?? 0 : 0;
+  const myWeekSeries = useMemo(() => {
+    if (!activeEmployee || !todayStr) return [];
+    return computeWorkerWeekSeries(activeEmployee, events, new Date(`${todayStr}T12:00:00`));
+  }, [activeEmployee, events, todayStr]);
   const canUseOvertimeBonus = Boolean(
     activeEmployee &&
       activeEmployee.scheme === 'overtime_bonus' &&
@@ -892,6 +898,13 @@ export default function WorkerChecadorPage() {
                     </ul>
                   )}
                 </section>
+
+                {myWeekSeries.length > 0 && (
+                  <WorkerWeeklyChart
+                    series={myWeekSeries}
+                    weeklyLimitHours={activeEmployee.weeklyLimitHours}
+                  />
+                )}
               </>
             ) : (
               <div className="space-y-4">

@@ -3,6 +3,8 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import QRCode from 'qrcode';
+import { AdminHoursDashboard, type AdminEmployeeChartRow } from '@/components/HoursCharts';
+import { computeWorkerWeekSeries, getWeekDates } from '@/lib/hoursHelpers';
 import {
   Building2,
   Check,
@@ -247,6 +249,48 @@ export default function AdminStpsPage() {
       branchFilter === 'all' ? employees : employees.filter((e) => e.branchId === branchFilter);
     return computeClientSummaries(filteredEmps, events, branches, selectedDate);
   }, [employees, events, branches, selectedDate, branchFilter]);
+
+  const adminChartData = useMemo(() => {
+    if (!selectedDate) {
+      return { employeeRows: [] as AdminEmployeeChartRow[], weekSeries: [] };
+    }
+    const refDate = new Date(`${selectedDate}T12:00:00`);
+    const filteredEmps =
+      branchFilter === 'all' ? employees : employees.filter((e) => e.branchId === branchFilter);
+    const weekDates = getWeekDates(refDate);
+    const dayLabels = ['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom'];
+    const weekSeries = weekDates.map((dStr, idx) => ({
+      dateStr: dStr,
+      dayLabel: dayLabels[idx],
+      ordinaryHours: 0,
+      overtimeHours: 0,
+    }));
+
+    const employeeRows: AdminEmployeeChartRow[] = filteredEmps.map((emp) => {
+      const series = computeWorkerWeekSeries(emp, events, refDate);
+      let ordSum = 0;
+      let extSum = 0;
+      series.forEach((pt, idx) => {
+        ordSum += pt.ordinaryHours;
+        extSum += pt.overtimeHours;
+        weekSeries[idx].ordinaryHours = Number(
+          (weekSeries[idx].ordinaryHours + pt.ordinaryHours).toFixed(2)
+        );
+        weekSeries[idx].overtimeHours = Number(
+          (weekSeries[idx].overtimeHours + pt.overtimeHours).toFixed(2)
+        );
+      });
+      return {
+        code: emp.employeeCode,
+        name: emp.name.split(' ')[0],
+        ordinaryHours: Number(ordSum.toFixed(1)),
+        overtimeHours: Number(extSum.toFixed(1)),
+        weeklyLimitHours: emp.weeklyLimitHours,
+      };
+    });
+
+    return { employeeRows, weekSeries };
+  }, [employees, events, selectedDate, branchFilter]);
 
   const kpis = useMemo(() => {
     const worked = summaries.filter((r) => r.status !== 'descanso').length;
@@ -536,6 +580,13 @@ export default function AdminStpsPage() {
                 <p className="text-2xl font-bold text-blue-700 mt-1">{kpis.overtime} h</p>
               </div>
             </div>
+
+            {adminChartData.weekSeries.length > 0 && (
+              <AdminHoursDashboard
+                employeeRows={adminChartData.employeeRows}
+                weekSeries={adminChartData.weekSeries}
+              />
+            )}
 
             <div className="bg-white rounded-2xl border border-slate-300 p-4 flex flex-wrap items-center justify-between gap-3 print:hidden">
               <div className="flex flex-wrap items-center gap-2.5">
