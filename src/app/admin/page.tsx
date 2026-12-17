@@ -784,8 +784,28 @@ export default function AdminStpsPage() {
                     <tr key={emp.id} className={!emp.active ? 'opacity-60 bg-slate-50' : ''}>
                       <td className="p-3 font-mono font-bold text-slate-950">{emp.employeeCode}</td>
                       <td className="p-3">
-                        <div className="font-bold text-slate-950">{emp.name}</div>
-                        <div className="text-[11px] font-mono font-medium text-slate-700">{emp.curp}</div>
+                        <div className="flex items-center gap-2.5">
+                          {emp.avatarUrl ? (
+                            /* eslint-disable-next-line @next/next/no-img-element */
+                            <img
+                              src={emp.avatarUrl}
+                              alt={emp.name}
+                              className="w-8 h-8 rounded-full object-cover border border-slate-400 shrink-0"
+                            />
+                          ) : (
+                            <div className="w-8 h-8 rounded-full bg-slate-900 text-white font-bold text-[10px] flex items-center justify-center shrink-0">
+                              {emp.name
+                                .split(' ')
+                                .slice(0, 2)
+                                .map((n) => n[0])
+                                .join('')}
+                            </div>
+                          )}
+                          <div>
+                            <div className="font-bold text-slate-950">{emp.name}</div>
+                            <div className="text-[11px] font-mono font-medium text-slate-700">{emp.curp}</div>
+                          </div>
+                        </div>
                       </td>
                       <td className="p-3 font-medium text-slate-900">
                         {branches.find((b) => b.id === emp.branchId)?.name ?? emp.branchId}

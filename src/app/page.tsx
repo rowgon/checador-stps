@@ -6,6 +6,7 @@ import {
   AlertTriangle,
   Award,
   BellRing,
+  Camera,
   CheckCircle2,
   Clock,
   Coffee,
@@ -18,7 +19,9 @@ import {
   RefreshCw,
   ShieldCheck,
   Smartphone,
+  User,
   WifiOff,
+  X,
 } from 'lucide-react';
 import { formatDistance, haversineMeters } from '@/lib/geo';
 import { computeWorkerWeekSeries } from '@/lib/hoursHelpers';
@@ -100,6 +103,12 @@ export default function WorkerChecadorPage() {
   const [incDate, setIncDate] = useState('');
   const [incType, setIncType] = useState<IncidentType>('aclaracion_15d');
   const [incDesc, setIncDesc] = useState('');
+
+  // Worker profile modal (photo + PIN)
+  const [profileOpen, setProfileOpen] = useState(false);
+  const [currentPinInput, setCurrentPinInput] = useState('');
+  const [newPinInput, setNewPinInput] = useState('');
+  const [profileMsg, setProfileMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const loadState = useCallback(async () => {
     try {
@@ -529,6 +538,64 @@ export default function WorkerChecadorPage() {
     }
   };
 
+  const handleAvatarUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file || !activeEmployee) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = async () => {
+        const canvas = document.createElement('canvas');
+        canvas.width = 160;
+        canvas.height = 160;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return;
+        const size = Math.min(img.width, img.height);
+        const sx = (img.width - size) / 2;
+        const sy = (img.height - size) / 2;
+        ctx.drawImage(img, sx, sy, size, size, 0, 0, 160, 160);
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.8);
+        const res = await fetch('/api/employees', {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id: activeEmployee.id, avatarUrl: dataUrl }),
+        });
+        if (res.ok) {
+          setProfileMsg({ type: 'ok', text: 'Foto de perfil actualizada.' });
+          await loadState();
+        } else {
+          setProfileMsg({ type: 'err', text: 'No se pudo guardar la foto.' });
+        }
+      };
+      img.src = String(reader.result);
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleChangePin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeEmployee || !currentPinInput.trim() || !newPinInput.trim()) return;
+    setProfileMsg(null);
+    const res = await fetch('/api/employees', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id: activeEmployee.id,
+        currentPin: currentPinInput.trim(),
+        pin: newPinInput.trim(),
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      setProfileMsg({ type: 'err', text: data.error || 'No se pudo cambiar el PIN.' });
+    } else {
+      setCurrentPinInput('');
+      setNewPinInput('');
+      setProfileMsg({ type: 'ok', text: 'PIN actualizado correctamente.' });
+      await loadState();
+    }
+  };
+
   return (
     <div className="min-h-screen bg-slate-100 pb-12 text-slate-950">
       {/* Top Bar */}
@@ -672,20 +739,50 @@ export default function WorkerChecadorPage() {
                 <span className="text-xs font-bold uppercase tracking-wider text-slate-700">
                   {activeEmployee.employeeCode} · Sesión Activa
                 </span>
-                <span className="text-sm font-mono font-bold text-slate-950 tabular-nums">
-                  {nowClock || '--:--:--'}
-                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setProfileMsg(null);
+                      setProfileOpen(true);
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-200 hover:bg-slate-300 text-[11px] font-bold text-slate-900 cursor-pointer"
+                  >
+                    <User className="w-3 h-3" /> Mi Perfil / PIN
+                  </button>
+                  <span className="text-sm font-mono font-bold text-slate-950 tabular-nums">
+                    {nowClock || '--:--:--'}
+                  </span>
+                </div>
               </div>
 
               <div className="rounded-xl bg-slate-100 border border-slate-300 p-3 flex items-start justify-between gap-2">
-                <div>
-                  <p className="text-sm font-bold text-slate-950">{activeEmployee.name}</p>
-                  <p className="text-xs font-medium text-slate-800">
-                    {activeEmployee.role} · {targetBranch?.name}
-                  </p>
-                  <p className="text-[11px] font-mono font-semibold text-slate-700 mt-0.5">
-                    CURP: {activeEmployee.curp}
-                  </p>
+                <div className="flex items-center gap-3">
+                  {activeEmployee.avatarUrl ? (
+                    /* eslint-disable-next-line @next/next/no-img-element */
+                    <img
+                      src={activeEmployee.avatarUrl}
+                      alt={activeEmployee.name}
+                      className="w-12 h-12 rounded-full object-cover border border-slate-400 shrink-0"
+                    />
+                  ) : (
+                    <div className="w-12 h-12 rounded-full bg-slate-900 text-white font-bold text-sm flex items-center justify-center shrink-0">
+                      {activeEmployee.name
+                        .split(' ')
+                        .slice(0, 2)
+                        .map((n) => n[0])
+                        .join('')}
+                    </div>
+                  )}
+                  <div>
+                    <p className="text-sm font-bold text-slate-950">{activeEmployee.name}</p>
+                    <p className="text-xs font-medium text-slate-800">
+                      {activeEmployee.role} · {targetBranch?.name}
+                    </p>
+                    <p className="text-[11px] font-mono font-semibold text-slate-700 mt-0.5">
+                      CURP: {activeEmployee.curp}
+                    </p>
+                  </div>
                 </div>
                 <div className="text-right shrink-0 space-y-1">
                   <span
@@ -995,6 +1092,114 @@ export default function WorkerChecadorPage() {
           </>
         )}
       </main>
+
+      {/* Worker Profile Modal (Photo + PIN + Read-only STPS data) */}
+      {profileOpen && activeEmployee && (
+        <div className="fixed inset-0 z-50 bg-slate-950/70 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full p-5 space-y-4 shadow-xl border border-slate-300">
+            <div className="flex items-center justify-between">
+              <h3 className="font-bold text-base text-slate-950">Mi Perfil · {activeEmployee.name}</h3>
+              <button
+                type="button"
+                onClick={() => setProfileOpen(false)}
+                className="text-slate-700 hover:text-slate-950 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {profileMsg && (
+              <div
+                className={[
+                  'rounded-xl p-2.5 text-xs font-semibold border',
+                  profileMsg.type === 'ok'
+                    ? 'bg-emerald-50 text-emerald-950 border-emerald-300'
+                    : 'bg-rose-50 text-rose-950 border-rose-300',
+                ].join(' ')}
+              >
+                {profileMsg.text}
+              </div>
+            )}
+
+            {/* Avatar Upload */}
+            <div className="flex items-center gap-4 p-3 rounded-xl bg-slate-100 border border-slate-300">
+              {activeEmployee.avatarUrl ? (
+                /* eslint-disable-next-line @next/next/no-img-element */
+                <img
+                  src={activeEmployee.avatarUrl}
+                  alt={activeEmployee.name}
+                  className="w-16 h-16 rounded-full object-cover border border-slate-400 shrink-0"
+                />
+              ) : (
+                <div className="w-16 h-16 rounded-full bg-slate-900 text-white font-bold text-lg flex items-center justify-center shrink-0">
+                  {activeEmployee.name
+                    .split(' ')
+                    .slice(0, 2)
+                    .map((n) => n[0])
+                    .join('')}
+                </div>
+              )}
+              <div className="space-y-1.5">
+                <p className="text-xs font-bold text-slate-950">Foto de perfil</p>
+                <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-950 text-white text-xs font-bold cursor-pointer hover:bg-slate-800">
+                  <Camera className="w-3.5 h-3.5" /> Subir / tomar foto
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onChange={handleAvatarUpload}
+                    className="hidden"
+                  />
+                </label>
+              </div>
+            </div>
+
+            {/* Read-only legal data */}
+            <div className="grid grid-cols-2 gap-2 text-[11px] bg-slate-50 border border-slate-200 rounded-xl p-3 text-slate-900">
+              <div>
+                <span className="font-bold text-slate-700">Cédula:</span> {activeEmployee.employeeCode}
+              </div>
+              <div>
+                <span className="font-bold text-slate-700">Puesto:</span> {activeEmployee.role}
+              </div>
+              <div className="col-span-2 font-mono">
+                <span className="font-sans font-bold text-slate-700">CURP:</span> {activeEmployee.curp}
+              </div>
+              <div className="col-span-2">
+                <span className="font-bold text-slate-700">Sede asignada:</span> {targetBranch?.name}
+              </div>
+            </div>
+
+            {/* Change PIN Form */}
+            <form onSubmit={handleChangePin} className="space-y-2.5 pt-2 border-t border-slate-200">
+              <p className="text-xs font-bold text-slate-950">Cambiar mi PIN de acceso</p>
+              <div className="grid grid-cols-2 gap-2">
+                <input
+                  type="password"
+                  value={currentPinInput}
+                  onChange={(e) => setCurrentPinInput(e.target.value)}
+                  placeholder="PIN actual"
+                  className="h-9 rounded-xl border border-slate-400 px-3 text-xs font-semibold text-slate-950"
+                  required
+                />
+                <input
+                  type="password"
+                  value={newPinInput}
+                  onChange={(e) => setNewPinInput(e.target.value)}
+                  placeholder="Nuevo PIN"
+                  className="h-9 rounded-xl border border-slate-400 px-3 text-xs font-semibold text-slate-950"
+                  required
+                />
+              </div>
+              <button
+                type="submit"
+                className="w-full h-9 rounded-xl bg-slate-950 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer"
+              >
+                Actualizar PIN
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
 
       {/* Auto Weekly Cap Notification Modal */}
       {autoCapAlert && (

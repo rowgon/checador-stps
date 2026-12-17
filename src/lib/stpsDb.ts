@@ -670,6 +670,7 @@ export async function loadChecadorStateAsync(): Promise<{
     weeklyLimitHours: e.weekly_limit_hours,
     dailyLimitHours: e.daily_limit_hours,
     pin: e.pin ?? '1234',
+    avatarUrl: e.avatar_url ?? undefined,
     boundDeviceId: e.bound_device_id ?? undefined,
     active: e.active,
   }));

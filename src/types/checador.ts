@@ -46,6 +46,7 @@ export interface Employee {
   weeklyLimitHours: number;
   dailyLimitHours: number;
   pin?: string;
+  avatarUrl?: string;
   boundDeviceId?: string;
   active: boolean;
 }
