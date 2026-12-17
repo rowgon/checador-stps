@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { haversineMeters } from '@/lib/geo';
+import { getSupabaseClient } from '@/lib/supabaseClient';
 import type {
   AttendanceEvent,
   AttendanceEventType,
@@ -600,4 +601,272 @@ export function computeDailySummaries(
       status,
     };
   });
+}
+
+// ============================================================
+// Supabase-backed async persistence (falls back to in-memory)
+// ============================================================
+
+export async function loadChecadorStateAsync(): Promise<{
+  employer: EmployerInfo;
+  branches: Branch[];
+  employees: Employee[];
+  events: AttendanceEvent[];
+  incidents: IncidentRecord[];
+}> {
+  const sb = getSupabaseClient();
+  if (!sb) {
+    const db = getChecadorDB();
+    return {
+      employer: db.employer,
+      branches: db.branches,
+      employees: db.employees,
+      events: db.events,
+      incidents: db.incidents,
+    };
+  }
+
+  const [empRes, brRes, empsRes, evRes, incRes] = await Promise.all([
+    sb.from('checador_employer').select('*').eq('id', 'default').maybeSingle(),
+    sb.from('checador_branches').select('*'),
+    sb.from('checador_employees').select('*').order('employee_code'),
+    sb.from('checador_events').select('*').order('server_timestamp', { ascending: true }),
+    sb.from('checador_incidents').select('*').order('created_at', { ascending: false }),
+  ]);
+
+  const employer: EmployerInfo = empRes.data
+    ? {
+        razonSocial: empRes.data.razon_social,
+        rfc: empRes.data.rfc,
+        registroPatronal: empRes.data.registro_patronal,
+        domicilioFiscal: empRes.data.domicilio_fiscal,
+      }
+    : EMPLOYER_DEFAULT;
+
+  const branches: Branch[] = (brRes.data ?? []).map((b) => ({
+    id: b.id,
+    name: b.name,
+    address: b.address,
+    openHours: b.open_hours,
+    lat: b.lat,
+    lng: b.lng,
+    geofenceRadiusM: b.geofence_radius_m,
+  }));
+
+  const employees: Employee[] = (empsRes.data ?? []).map((e) => ({
+    id: e.id,
+    employeeCode: e.employee_code,
+    curp: e.curp,
+    name: e.name,
+    role: e.role,
+    branchId: e.branch_id,
+    scheme: e.scheme,
+    weeklyLimitHours: e.weekly_limit_hours,
+    dailyLimitHours: e.daily_limit_hours,
+    boundDeviceId: e.bound_device_id ?? undefined,
+    active: e.active,
+  }));
+
+  const events: AttendanceEvent[] = (evRes.data ?? []).map((ev) => ({
+    id: ev.id,
+    prevHash: ev.prev_hash,
+    hash: ev.hash,
+    employeeId: ev.employee_id,
+    employeeCode: ev.employee_code,
+    employeeName: ev.employee_name,
+    employeeCurp: ev.employee_curp,
+    employeeRole: ev.employee_role,
+    branchId: ev.branch_id,
+    branchName: ev.branch_name,
+    eventType: ev.event_type,
+    serverTimestamp: ev.server_timestamp,
+    clientTimestamp: ev.client_timestamp,
+    dateStr: ev.date_str,
+    lat: ev.lat,
+    lng: ev.lng,
+    distanceMeters: ev.distance_meters,
+    geofenceVerified: ev.geofence_verified,
+    method: ev.method,
+    deviceId: ev.device_id,
+    notes: ev.notes ?? undefined,
+  }));
+
+  const incidents: IncidentRecord[] = (incRes.data ?? []).map((inc) => ({
+    id: inc.id,
+    employeeId: inc.employee_id,
+    employeeName: inc.employee_name,
+    employeeCurp: inc.employee_curp,
+    branchId: inc.branch_id,
+    dateStr: inc.date_str,
+    type: inc.type,
+    description: inc.description,
+    status: inc.status,
+    createdAt: inc.created_at,
+    resolvedAt: inc.resolved_at ?? undefined,
+    resolutionNote: inc.resolution_note ?? undefined,
+  }));
+
+  return {
+    employer,
+    branches: branches.length > 0 ? branches : BRANCHES_SEED,
+    employees: employees.length > 0 ? employees : EMPLOYEES_SEED,
+    events,
+    incidents,
+  };
+}
+
+export async function appendAttendanceEventAsync(input: AppendAttendanceInput): Promise<{
+  ok: boolean;
+  error?: string;
+  event?: AttendanceEvent;
+  distanceMeters?: number;
+}> {
+  const sb = getSupabaseClient();
+  if (!sb) {
+    return appendAttendanceEvent(input);
+  }
+
+  const state = await loadChecadorStateAsync();
+  const normalizedCode = input.employeeCodeOrId.trim().toUpperCase();
+  const employee = state.employees.find(
+    (e) =>
+      e.active &&
+      (e.id.toUpperCase() === normalizedCode ||
+        e.employeeCode.toUpperCase() === normalizedCode ||
+        e.curp.toUpperCase() === normalizedCode)
+  );
+
+  if (!employee) {
+    return { ok: false, error: 'Cédula, CURP o número de empleado no encontrado o inactivo.' };
+  }
+
+  if (input.eventType === 'overtime_bonus') {
+    if (employee.scheme !== 'overtime_bonus') {
+      return {
+        ok: false,
+        error: 'No estás asignado al esquema de Bono / Horas Extra en el panel administrativo.',
+      };
+    }
+    const weeklyWorked = computeWeeklyWorkedHours(employee.id, state.events);
+    if (weeklyWorked < employee.weeklyLimitHours) {
+      return {
+        ok: false,
+        error: `El botón Bono / Horas Extra se activa al cumplir tus ${employee.weeklyLimitHours}h semanales (llevas ${weeklyWorked}h).`,
+      };
+    }
+  }
+
+  if (employee.boundDeviceId && employee.boundDeviceId !== input.deviceId) {
+    return {
+      ok: false,
+      error:
+        'Este trabajador ya tiene otro dispositivo vinculado. Pide al administrador desvincular el equipo si cambiaste de teléfono.',
+    };
+  }
+
+  const otherSameDevice = state.employees.find(
+    (e) => e.id !== employee.id && e.boundDeviceId === input.deviceId
+  );
+  if (otherSameDevice) {
+    return {
+      ok: false,
+      error: `Este teléfono ya está vinculado a ${otherSameDevice.name} (${otherSameDevice.employeeCode}). No se permite checar por terceros.`,
+    };
+  }
+
+  const branch =
+    state.branches.find((b) => b.id === (input.branchId || employee.branchId)) ??
+    state.branches.find((b) => b.id === employee.branchId) ??
+    state.branches[0];
+
+  const distanceMeters = haversineMeters(input.lat, input.lng, branch.lat, branch.lng);
+  const geofenceVerified = distanceMeters <= branch.geofenceRadiusM;
+
+  if (!geofenceVerified && !input.bypassGeofenceDemo) {
+    return {
+      ok: false,
+      distanceMeters,
+      error: `Estás a ${distanceMeters} m de ${branch.name} (máximo permitido: ${branch.geofenceRadiusM} m). Acércate a la sucursal para checar.`,
+    };
+  }
+
+  if (!employee.boundDeviceId) {
+    await sb
+      .from('checador_employees')
+      .update({ bound_device_id: input.deviceId })
+      .eq('id', employee.id);
+  }
+
+  const serverTimestamp =
+    input.method === 'offline_sync' && input.clientTimestamp
+      ? input.clientTimestamp
+      : new Date().toISOString();
+  const dateStr = serverTimestamp.slice(0, 10);
+  const prevHash =
+    state.events.length > 0
+      ? state.events[state.events.length - 1].hash
+      : 'GENESIS_DOF_16122026';
+
+  const hash = computeEventHash(
+    prevHash,
+    employee.curp,
+    input.eventType,
+    serverTimestamp,
+    input.lat,
+    input.lng
+  );
+
+  const created: AttendanceEvent = {
+    id: `evt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    prevHash,
+    hash,
+    employeeId: employee.id,
+    employeeCode: employee.employeeCode,
+    employeeName: employee.name,
+    employeeCurp: employee.curp,
+    employeeRole: employee.role,
+    branchId: branch.id,
+    branchName: branch.name,
+    eventType: input.eventType,
+    serverTimestamp,
+    clientTimestamp: input.clientTimestamp || serverTimestamp,
+    dateStr,
+    lat: input.lat,
+    lng: input.lng,
+    distanceMeters,
+    geofenceVerified,
+    method: input.method,
+    deviceId: input.deviceId,
+    notes: input.notes,
+  };
+
+  const { error } = await sb.from('checador_events').insert({
+    id: created.id,
+    prev_hash: created.prevHash,
+    hash: created.hash,
+    employee_id: created.employeeId,
+    employee_code: created.employeeCode,
+    employee_name: created.employeeName,
+    employee_curp: created.employeeCurp,
+    employee_role: created.employeeRole,
+    branch_id: created.branchId,
+    branch_name: created.branchName,
+    event_type: created.eventType,
+    server_timestamp: created.serverTimestamp,
+    client_timestamp: created.clientTimestamp,
+    date_str: created.dateStr,
+    lat: created.lat,
+    lng: created.lng,
+    distance_meters: created.distanceMeters,
+    geofence_verified: created.geofenceVerified,
+    method: created.method,
+    device_id: created.deviceId,
+    notes: created.notes ?? null,
+  });
+
+  if (error) {
+    return { ok: false, error: `Error al guardar en Supabase: ${error.message}` };
+  }
+
+  return { ok: true, event: created, distanceMeters };
 }

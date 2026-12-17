@@ -1,13 +1,18 @@
 import { NextResponse } from 'next/server';
-import { computeDailySummaries, getChecadorDB } from '@/lib/stpsDb';
+import { computeDailySummaries, loadChecadorStateAsync } from '@/lib/stpsDb';
 
 export async function GET(req: Request) {
-  const db = getChecadorDB();
+  const state = await loadChecadorStateAsync();
   const url = new URL(req.url);
   const format = (url.searchParams.get('format') || 'json').toLowerCase();
   const dateStr = url.searchParams.get('date') || new Date().toISOString().slice(0, 10);
 
-  const summaries = computeDailySummaries(db.employees, db.events, db.branches, dateStr);
+  const summaries = computeDailySummaries(
+    state.employees,
+    state.events,
+    state.branches,
+    dateStr
+  );
 
   if (format === 'csv') {
     const header = [
@@ -30,9 +35,9 @@ export async function GET(req: Request) {
 
     const rows = summaries.map((r) =>
       [
-        `"${db.employer.razonSocial}"`,
-        db.employer.rfc,
-        db.employer.registroPatronal,
+        `"${state.employer.razonSocial}"`,
+        state.employer.rfc,
+        state.employer.registroPatronal,
         r.dateStr,
         r.employeeCode,
         `"${r.employeeName}"`,
@@ -61,11 +66,11 @@ export async function GET(req: Request) {
   const payload = {
     normativa: 'DOF 16/12/2026 - STPS Registro Electrónico de la Jornada Laboral',
     generadoEn: new Date().toISOString(),
-    empleador: db.employer,
+    empleador: state.employer,
     fechaCorte: dateStr,
     resumenJornadas: summaries,
-    eventosInmutables: db.events,
-    incidencias: db.incidents,
+    eventosInmutables: state.events,
+    incidencias: state.incidents,
   };
 
   return new NextResponse(JSON.stringify(payload, null, 2), {

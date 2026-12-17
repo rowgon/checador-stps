@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { appendAttendanceEvent, type AppendAttendanceInput } from '@/lib/stpsDb';
+import { appendAttendanceEventAsync, type AppendAttendanceInput } from '@/lib/stpsDb';
 
 export async function POST(req: Request) {
   try {
@@ -11,7 +11,7 @@ export async function POST(req: Request) {
       );
     }
 
-    const result = appendAttendanceEvent({
+    const result = await appendAttendanceEventAsync({
       employeeCodeOrId: body.employeeCodeOrId,
       branchId: body.branchId,
       eventType: body.eventType,

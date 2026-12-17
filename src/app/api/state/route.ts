@@ -1,28 +1,28 @@
 import { NextResponse } from 'next/server';
-import { computeWeeklyWorkedHours, getChecadorDB } from '@/lib/stpsDb';
+import { computeWeeklyWorkedHours, loadChecadorStateAsync } from '@/lib/stpsDb';
 
 export async function GET(req: Request) {
-  const db = getChecadorDB();
+  const state = await loadChecadorStateAsync();
   const url = new URL(req.url);
   const employeeId = url.searchParams.get('employeeId');
 
   const events = employeeId
-    ? db.events.filter((e) => e.employeeId === employeeId)
-    : db.events;
+    ? state.events.filter((e) => e.employeeId === employeeId)
+    : state.events;
 
   const incidents = employeeId
-    ? db.incidents.filter((i) => i.employeeId === employeeId)
-    : db.incidents;
+    ? state.incidents.filter((i) => i.employeeId === employeeId)
+    : state.incidents;
 
   const weeklyHoursByEmployee: Record<string, number> = {};
-  for (const emp of db.employees) {
-    weeklyHoursByEmployee[emp.id] = computeWeeklyWorkedHours(emp.id, db.events);
+  for (const emp of state.employees) {
+    weeklyHoursByEmployee[emp.id] = computeWeeklyWorkedHours(emp.id, state.events);
   }
 
   return NextResponse.json({
-    employer: db.employer,
-    branches: db.branches,
-    employees: db.employees,
+    employer: state.employer,
+    branches: state.branches,
+    employees: state.employees,
     events,
     incidents,
     weeklyHoursByEmployee,
