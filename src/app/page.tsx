@@ -1,14 +1,16 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import {
   AlertTriangle,
   Award,
+  BellRing,
   CheckCircle2,
   Clock,
   Coffee,
   FileWarning,
+  Lock,
   LogIn,
   LogOut,
   MapPin,
@@ -44,7 +46,7 @@ interface OfflineQueueItem {
 
 const OFFLINE_QUEUE_KEY = 'checador:offlineQueue';
 const DEVICE_ID_KEY = 'checador:deviceId';
-const ACTIVE_CODE_KEY = 'checador:activeCode';
+const WORKER_AUTH_KEY = 'checador:workerAuth';
 
 function getOrCreateDeviceId(): string {
   if (typeof window === 'undefined') return 'server-device';
@@ -63,8 +65,13 @@ export default function WorkerChecadorPage() {
   const [incidents, setIncidents] = useState<IncidentRecord[]>([]);
   const [weeklyHoursByEmployee, setWeeklyHoursByEmployee] = useState<Record<string, number>>({});
 
-  const [codeInput, setCodeInput] = useState('BS-001');
-  const [activeCode, setActiveCode] = useState<string>('BS-001');
+  // Worker login state
+  const [authedCode, setAuthedCode] = useState<string | null>(null);
+  const [loginCode, setLoginCode] = useState('BS-001');
+  const [loginPin, setLoginPin] = useState('');
+  const [loginError, setLoginError] = useState<string | null>(null);
+  const [loggingIn, setLoggingIn] = useState(false);
+
   const [qrBranchId, setQrBranchId] = useState<string | null>(null);
   const [deviceId, setDeviceId] = useState<string>('');
 
@@ -77,13 +84,18 @@ export default function WorkerChecadorPage() {
   const [activeTab, setActiveTab] = useState<'punch' | 'history'>('punch');
 
   const [nowClock, setNowClock] = useState<string>('');
+  const [todayStr, setTodayStr] = useState<string>('');
   const [submitting, setSubmitting] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [overtimePopupOpen, setOvertimePopupOpen] = useState(false);
+  const [autoCapAlert, setAutoCapAlert] = useState<{
+    mode: 'overtime_started' | 'reduced_closed';
+    hours: number;
+  } | null>(null);
+  const autoCapTriggeredRef = useRef<string | null>(null);
 
   // Incident form (15-day clarification)
   const [incDate, setIncDate] = useState('');
-  const [todayStr, setTodayStr] = useState('');
   const [incType, setIncType] = useState<IncidentType>('aclaracion_15d');
   const [incDesc, setIncDesc] = useState('');
 
@@ -124,10 +136,9 @@ export default function WorkerChecadorPage() {
   useEffect(() => {
     Promise.resolve().then(() => {
       setDeviceId(getOrCreateDeviceId());
-      const savedCode = window.localStorage.getItem(ACTIVE_CODE_KEY);
+      const savedCode = window.localStorage.getItem(WORKER_AUTH_KEY);
       if (savedCode) {
-        setCodeInput(savedCode);
-        setActiveCode(savedCode);
+        setAuthedCode(savedCode);
       }
       const params = new URLSearchParams(window.location.search);
       const branchParam = params.get('branch');
@@ -174,7 +185,8 @@ export default function WorkerChecadorPage() {
   }, [loadState, requestGps]);
 
   const activeEmployee = useMemo(() => {
-    const q = activeCode.trim().toUpperCase();
+    if (!authedCode) return null;
+    const q = authedCode.trim().toUpperCase();
     return (
       employees.find(
         (e) =>
@@ -183,7 +195,7 @@ export default function WorkerChecadorPage() {
           e.id.toUpperCase() === q
       ) ?? null
     );
-  }, [employees, activeCode]);
+  }, [employees, authedCode]);
 
   const targetBranch = useMemo(() => {
     if (qrBranchId) {
@@ -236,6 +248,11 @@ export default function WorkerChecadorPage() {
     return starts > ends;
   }, [myTodayEvents]);
 
+  const hasEntryToday = myTodayEvents.some((e) => e.eventType === 'entry');
+  const hasExitToday = myTodayEvents.some((e) => e.eventType === 'exit');
+  const hasOvertimeStartToday = myTodayEvents.some((e) => e.eventType === 'overtime_start');
+  const hasOvertimeBonusToday = myTodayEvents.some((e) => e.eventType === 'overtime_bonus');
+
   const myIncidents = useMemo(() => {
     if (!activeEmployee) return [];
     return incidents.filter((i) => i.employeeId === activeEmployee.id);
@@ -247,6 +264,78 @@ export default function WorkerChecadorPage() {
       activeEmployee.scheme === 'overtime_bonus' &&
       myWeeklyHours >= activeEmployee.weeklyLimitHours
   );
+
+  // Automatic weekly hours cap check during active shift
+  useEffect(() => {
+    if (!activeEmployee || !targetBranch || !todayStr) return;
+    if (!hasEntryToday || hasExitToday) return;
+    if (myWeeklyHours < activeEmployee.weeklyLimitHours) return;
+
+    const triggerKey = `${activeEmployee.id}:${todayStr}`;
+    if (autoCapTriggeredRef.current === triggerKey) return;
+    autoCapTriggeredRef.current = triggerKey;
+
+    const coords = effectiveCoords ?? { lat: targetBranch.lat, lng: targetBranch.lng };
+
+    (async () => {
+      await fetch('/api/attendance', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          employeeCodeOrId: activeEmployee.employeeCode,
+          branchId: targetBranch.id,
+          eventType: 'exit',
+          lat: coords.lat,
+          lng: coords.lng,
+          method: 'auto_cap',
+          deviceId: deviceId || 'auto-cap',
+          notes: `Salida ordinaria automática al cumplir ${activeEmployee.weeklyLimitHours}h semanales`,
+          bypassGeofenceDemo: true,
+        }),
+      });
+
+      if (activeEmployee.scheme === 'overtime_bonus') {
+        await fetch('/api/attendance', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            employeeCodeOrId: activeEmployee.employeeCode,
+            branchId: targetBranch.id,
+            eventType: 'overtime_start',
+            lat: coords.lat,
+            lng: coords.lng,
+            method: 'auto_cap',
+            deviceId: deviceId || 'auto-cap',
+            notes: 'Inicio automático de Bono / Horas Extra',
+            bypassGeofenceDemo: true,
+          }),
+        });
+        setAutoCapAlert({ mode: 'overtime_started', hours: activeEmployee.weeklyLimitHours });
+      } else {
+        setAutoCapAlert({ mode: 'reduced_closed', hours: activeEmployee.weeklyLimitHours });
+      }
+      await loadState();
+    })();
+  }, [
+    activeEmployee,
+    targetBranch,
+    todayStr,
+    hasEntryToday,
+    hasExitToday,
+    myWeeklyHours,
+    effectiveCoords,
+    deviceId,
+    loadState,
+  ]);
+
+  // Periodic refresh every 30s while clocked in so weekly hours stay live
+  useEffect(() => {
+    if (!authedCode || !hasEntryToday) return;
+    const interval = setInterval(() => {
+      void loadState();
+    }, 30000);
+    return () => clearInterval(interval);
+  }, [authedCode, hasEntryToday, loadState]);
 
   const syncOfflineQueue = useCallback(async () => {
     if (!isOnline || offlineQueue.length === 0) return;
@@ -287,9 +376,39 @@ export default function WorkerChecadorPage() {
     }
   }, [isOnline, offlineQueue.length, syncOfflineQueue]);
 
+  const handleWorkerLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLoggingIn(true);
+    setLoginError(null);
+    try {
+      const res = await fetch('/api/auth', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          role: 'worker',
+          username: loginCode,
+          password: loginPin,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setLoginError(data.error || 'Credenciales inválidas.');
+      } else {
+        setAuthedCode(data.employeeCode);
+        window.localStorage.setItem(WORKER_AUTH_KEY, data.employeeCode);
+        setLoginPin('');
+        setFeedback(null);
+      }
+    } catch {
+      setLoginError('Error de red al iniciar sesión.');
+    } finally {
+      setLoggingIn(false);
+    }
+  };
+
   const handlePunch = async (eventType: AttendanceEventType) => {
     if (!activeEmployee || !targetBranch) {
-      setFeedback({ type: 'err', text: 'Ingresa una cédula o número de empleado válido.' });
+      setFeedback({ type: 'err', text: 'Inicia sesión con tu cédula y PIN.' });
       return;
     }
 
@@ -297,7 +416,7 @@ export default function WorkerChecadorPage() {
     if (!coords) {
       setFeedback({
         type: 'err',
-        text: 'Se requiere ubicación GPS activa (o activa "Simular en sede" para pruebas).',
+        text: 'Se requiere ubicación GPS activa (o activa "Simular GPS en sede" para pruebas).',
       });
       requestGps();
       return;
@@ -362,7 +481,8 @@ export default function WorkerChecadorPage() {
           lunch_start: 'Inicio de comida registrado',
           lunch_end: 'Regreso de comida registrado',
           exit: 'Salida ordinaria registrada',
-          overtime_bonus: 'Bono / Horas Extra registradas',
+          overtime_start: 'Inicio de Bono / Horas Extra registrado',
+          overtime_bonus: 'Cierre de Bono / Horas Extra registrado',
         };
         setFeedback({
           type: 'ok',
@@ -404,32 +524,46 @@ export default function WorkerChecadorPage() {
   };
 
   return (
-    <div className="min-h-screen bg-slate-100 pb-12">
+    <div className="min-h-screen bg-slate-100 pb-12 text-slate-950">
       {/* Top Bar */}
-      <header className="bg-slate-900 text-white px-4 py-3.5 sticky top-0 z-30 shadow-sm">
+      <header className="bg-slate-950 text-white px-4 py-3.5 sticky top-0 z-30 shadow-sm">
         <div className="max-w-lg mx-auto flex items-center justify-between gap-3">
           <div>
             <div className="flex items-center gap-2">
               <ShieldCheck className="w-5 h-5 text-emerald-400" />
               <span className="font-bold text-sm tracking-tight">Checador STPS · BarberShop</span>
             </div>
-            <p className="text-[11px] text-slate-300">
+            <p className="text-[11px] text-slate-200">
               {employer?.razonSocial ?? 'Registro Electrónico DOF 16/12/2026'}
             </p>
           </div>
-          <Link
-            href="/admin"
-            className="text-xs font-semibold px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 transition-colors"
-          >
-            Admin STPS
-          </Link>
+          <div className="flex items-center gap-2">
+            {authedCode && (
+              <button
+                type="button"
+                onClick={() => {
+                  setAuthedCode(null);
+                  window.localStorage.removeItem(WORKER_AUTH_KEY);
+                  setFeedback(null);
+                }}
+                className="text-xs font-semibold px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-rose-700 border border-slate-700 transition-colors cursor-pointer"
+              >
+                Salir
+              </button>
+            )}
+            <Link
+              href="/admin"
+              className="text-xs font-semibold px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 transition-colors"
+            >
+              Admin STPS
+            </Link>
+          </div>
         </div>
       </header>
 
       <main className="max-w-lg mx-auto px-4 pt-4 space-y-4">
-        {/* Offline / QR Banner */}
         {!isOnline && (
-          <div className="rounded-xl bg-amber-50 border border-amber-300 p-3 flex items-center gap-2.5 text-xs text-amber-900">
+          <div className="rounded-xl bg-amber-50 border border-amber-400 p-3 flex items-center gap-2.5 text-xs text-amber-950">
             <WifiOff className="w-4 h-4 shrink-0" />
             <span>
               <strong>Modo Contingencia (Plan B):</strong> Sin internet. Tus checadas se guardarán con hora exacta y se enviarán al reconectar.
@@ -438,392 +572,453 @@ export default function WorkerChecadorPage() {
         )}
 
         {qrBranchId && targetBranch && (
-          <div className="rounded-xl bg-blue-50 border border-blue-200 p-3 flex items-center gap-2.5 text-xs text-blue-900">
-            <QrCode className="w-4 h-4 shrink-0 text-blue-600" />
+          <div className="rounded-xl bg-blue-50 border border-blue-300 p-3 flex items-center gap-2.5 text-xs text-blue-950">
+            <QrCode className="w-4 h-4 shrink-0 text-blue-700" />
             <span>
               QR escaneado de sede: <strong>{targetBranch.name}</strong>
             </span>
           </div>
         )}
 
-        {/* Employee Identification Card */}
-        <section className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm space-y-3">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-              1. Identificación (Cédula / CURP)
-            </span>
-            <span className="text-sm font-mono font-bold text-slate-900 tabular-nums">
-              {nowClock || '--:--:--'}
-            </span>
-          </div>
-
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              setActiveCode(codeInput);
-              window.localStorage.setItem(ACTIVE_CODE_KEY, codeInput.trim().toUpperCase());
-              setFeedback(null);
-            }}
-            className="flex gap-2"
-          >
-            <input
-              type="text"
-              value={codeInput}
-              onChange={(e) => setCodeInput(e.target.value)}
-              placeholder="Ej. BS-001 o CURP"
-              className="flex-1 h-10 rounded-xl border border-slate-300 px-3 text-sm font-medium uppercase focus:outline-none focus:ring-2 focus:ring-slate-900"
-            />
-            <button
-              type="submit"
-              className="px-4 h-10 rounded-xl bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 cursor-pointer"
-            >
-              Validar
-            </button>
-          </form>
-
-          {/* Quick Demo Chips */}
-          <div className="flex flex-wrap gap-1.5">
-            {employees.slice(0, 4).map((emp) => (
-              <button
-                key={emp.id}
-                type="button"
-                onClick={() => {
-                  setCodeInput(emp.employeeCode);
-                  setActiveCode(emp.employeeCode);
-                  window.localStorage.setItem(ACTIVE_CODE_KEY, emp.employeeCode);
-                  setFeedback(null);
-                }}
-                className={[
-                  'px-2.5 py-1 rounded-lg text-[11px] font-medium border cursor-pointer transition-colors',
-                  activeEmployee?.id === emp.id
-                    ? 'bg-slate-900 text-white border-slate-900'
-                    : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100',
-                ].join(' ')}
-              >
-                {emp.employeeCode} · {emp.name.split(' ')[0]}
-              </button>
-            ))}
-          </div>
-
-          {activeEmployee ? (
-            <div className="rounded-xl bg-slate-50 border border-slate-200 p-3 flex items-start justify-between gap-2">
+        {/* Worker Login Gate */}
+        {!authedCode || !activeEmployee ? (
+          <section className="bg-white rounded-2xl border border-slate-300 p-5 shadow-sm space-y-4">
+            <div className="flex items-center gap-2.5">
+              <div className="w-9 h-9 rounded-xl bg-slate-900 text-white flex items-center justify-center">
+                <Lock className="w-4 h-4" />
+              </div>
               <div>
-                <p className="text-sm font-bold text-slate-900">{activeEmployee.name}</p>
-                <p className="text-xs text-slate-600">
-                  {activeEmployee.role} · {targetBranch?.name}
-                </p>
-                <p className="text-[11px] font-mono text-slate-500 mt-0.5">
-                  CURP: {activeEmployee.curp}
+                <h1 className="font-bold text-base text-slate-950">Acceso de Barbero</h1>
+                <p className="text-xs text-slate-700">
+                  Ingresa tu cédula (o CURP) y tu PIN personal para checar asistencia.
                 </p>
               </div>
-              <span
-                className={[
-                  'text-[11px] font-semibold px-2.5 py-1 rounded-full shrink-0',
-                  activeEmployee.scheme === 'overtime_bonus'
-                    ? 'bg-blue-100 text-blue-800'
-                    : 'bg-emerald-100 text-emerald-800',
-                ].join(' ')}
-              >
-                {activeEmployee.scheme === 'overtime_bonus'
-                  ? 'Esquema Horas Extra'
-                  : `Jornada ${activeEmployee.weeklyLimitHours}h`}
-              </span>
             </div>
-          ) : (
-            <p className="text-xs text-rose-600 font-medium">
-              No se encontró trabajador con esa cédula o CURP.
-            </p>
-          )}
-        </section>
 
-        {/* GPS Anticheat Status */}
-        <section className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm space-y-2.5">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <MapPin
-                className={`w-4 h-4 ${insideGeofence ? 'text-emerald-600' : 'text-rose-600'}`}
-              />
-              <span className="text-xs font-semibold text-slate-800">
-                Geolocalización Antitrampa
-              </span>
-            </div>
-            <button
-              type="button"
-              onClick={requestGps}
-              className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-600 hover:text-slate-900 cursor-pointer"
-            >
-              <RefreshCw className="w-3 h-3" /> Actualizar GPS
-            </button>
-          </div>
-
-          <div className="flex items-center justify-between text-xs">
-            <span className="text-slate-600">
-              {gpsError
-                ? gpsError
-                : distanceMeters !== null && targetBranch
-                ? `Distancia a ${targetBranch.name}: ${formatDistance(distanceMeters)}`
-                : 'Obteniendo coordenadas GPS...'}
-            </span>
-            <span
-              className={[
-                'px-2 py-0.5 rounded-full text-[11px] font-semibold',
-                insideGeofence ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800',
-              ].join(' ')}
-            >
-              {insideGeofence ? 'En sede' : 'Fuera de sede'}
-            </span>
-          </div>
-
-          <div className="flex items-center justify-between pt-2 border-t border-slate-100 text-[11px] text-slate-500">
-            <span className="inline-flex items-center gap-1">
-              <Smartphone className="w-3.5 h-3.5" /> Equipo: <code>{deviceId || '...'}</code>
-            </span>
-            <button
-              type="button"
-              onClick={() => setSimulateInBranch((v) => !v)}
-              className={[
-                'px-2.5 py-1 rounded-lg font-semibold border cursor-pointer transition-colors',
-                simulateInBranch
-                  ? 'bg-emerald-600 text-white border-emerald-600'
-                  : 'bg-slate-50 text-slate-700 border-slate-300 hover:bg-slate-100',
-              ].join(' ')}
-            >
-              {simulateInBranch ? 'Demo GPS: En sede ✓' : 'Simular GPS en sede'}
-            </button>
-          </div>
-        </section>
-
-        {/* Sub-navigation: Checar vs Mis Registros */}
-        <div className="grid grid-cols-2 gap-2 bg-slate-200/70 p-1 rounded-xl">
-          <button
-            type="button"
-            onClick={() => setActiveTab('punch')}
-            className={[
-              'py-2 rounded-lg text-xs font-bold transition-colors cursor-pointer',
-              activeTab === 'punch' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600',
-            ].join(' ')}
-          >
-            Checador (4 Botones)
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('history')}
-            className={[
-              'py-2 rounded-lg text-xs font-bold transition-colors cursor-pointer',
-              activeTab === 'history' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600',
-            ].join(' ')}
-          >
-            Mis Registros (15 días)
-          </button>
-        </div>
-
-        {/* Feedback Banner */}
-        {feedback && (
-          <div
-            role="status"
-            className={[
-              'rounded-xl p-3 text-xs font-medium flex items-start gap-2 border',
-              feedback.type === 'ok'
-                ? 'bg-emerald-50 text-emerald-900 border-emerald-200'
-                : 'bg-rose-50 text-rose-900 border-rose-200',
-            ].join(' ')}
-          >
-            {feedback.type === 'ok' ? (
-              <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600 mt-0.5" />
-            ) : (
-              <AlertTriangle className="w-4 h-4 shrink-0 text-rose-600 mt-0.5" />
+            {loginError && (
+              <div className="rounded-xl bg-rose-50 border border-rose-300 p-3 text-xs font-semibold text-rose-900">
+                {loginError}
+              </div>
             )}
-            <span>{feedback.text}</span>
-          </div>
-        )}
 
-        {activeTab === 'punch' ? (
-          <>
-            {/* 4 Main Buttons */}
-            <section className="grid grid-cols-2 gap-3">
-              <button
-                type="button"
-                disabled={submitting || !activeEmployee}
-                onClick={() => handlePunch('entry')}
-                className="h-28 rounded-2xl bg-emerald-600 hover:bg-emerald-700 active:scale-[0.98] disabled:opacity-50 text-white p-4 flex flex-col items-center justify-center gap-2 shadow-sm transition-all cursor-pointer"
-              >
-                <LogIn className="w-7 h-7" />
-                <span className="font-bold text-base">Entrada</span>
-              </button>
-
-              <button
-                type="button"
-                disabled={submitting || !activeEmployee}
-                onClick={() => handlePunch(onLunchNow ? 'lunch_end' : 'lunch_start')}
-                className="h-28 rounded-2xl bg-amber-500 hover:bg-amber-600 active:scale-[0.98] disabled:opacity-50 text-white p-4 flex flex-col items-center justify-center gap-2 shadow-sm transition-all cursor-pointer"
-              >
-                <Coffee className="w-7 h-7" />
-                <span className="font-bold text-base">
-                  {onLunchNow ? 'Fin Comida' : 'Comida'}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                disabled={submitting || !activeEmployee}
-                onClick={() => handlePunch('exit')}
-                className="h-28 rounded-2xl bg-rose-600 hover:bg-rose-700 active:scale-[0.98] disabled:opacity-50 text-white p-4 flex flex-col items-center justify-center gap-2 shadow-sm transition-all cursor-pointer"
-              >
-                <LogOut className="w-7 h-7" />
-                <span className="font-bold text-base">Salida</span>
-              </button>
-
-              <button
-                type="button"
-                disabled={submitting || !activeEmployee || !canUseOvertimeBonus}
-                onClick={() => setOvertimePopupOpen(true)}
-                className="h-28 rounded-2xl bg-blue-600 hover:bg-blue-700 active:scale-[0.98] disabled:bg-slate-300 disabled:text-slate-600 disabled:cursor-not-allowed text-white p-4 flex flex-col items-center justify-center gap-1.5 shadow-sm transition-all cursor-pointer"
-              >
-                <Award className="w-7 h-7" />
-                <span className="font-bold text-base">Bono / Extra</span>
-                <span className="text-[10px] font-medium leading-tight text-center opacity-90">
-                  {!activeEmployee
-                    ? '—'
-                    : activeEmployee.scheme !== 'overtime_bonus'
-                    ? 'Solo personal asignado'
-                    : myWeeklyHours < activeEmployee.weeklyLimitHours
-                    ? `Requiere ${activeEmployee.weeklyLimitHours}h (${myWeeklyHours}h)`
-                    : `Desbloqueado (${myWeeklyHours}h)`}
-                </span>
-              </button>
-            </section>
-
-            {/* Today's Punches */}
-            <section className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm space-y-2.5">
-              <h2 className="text-xs font-bold uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
-                <Clock className="w-3.5 h-3.5" /> Checadas de hoy ({todayStr})
-              </h2>
-              {myTodayEvents.length === 0 ? (
-                <p className="text-xs text-slate-500">Aún no tienes registros hoy.</p>
-              ) : (
-                <ul className="divide-y divide-slate-100">
-                  {myTodayEvents.map((ev) => (
-                    <li key={ev.id} className="py-2 flex items-center justify-between text-xs">
-                      <div>
-                        <span className="font-semibold text-slate-900 capitalize">
-                          {ev.eventType.replace('_', ' ')}
-                        </span>
-                        <span className="text-slate-500 ml-2">
-                          {ev.distanceMeters} m · {ev.method}
-                        </span>
-                      </div>
-                      <span className="font-mono font-bold text-slate-800">
-                        {new Date(ev.serverTimestamp).toLocaleTimeString('es-MX', {
-                          hour: '2-digit',
-                          minute: '2-digit',
-                        })}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </section>
-          </>
-        ) : (
-          <div className="space-y-4">
-            {/* Immutable History (15-day consultation right) */}
-            <section className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm space-y-3">
-              <h2 className="text-xs font-bold uppercase tracking-wider text-slate-500">
-                Historial Inmutable (Derecho de consulta · 15 días)
-              </h2>
-              {myEvents.length === 0 ? (
-                <p className="text-xs text-slate-500">Sin registros recientes.</p>
-              ) : (
-                <ul className="divide-y divide-slate-100 max-h-64 overflow-y-auto">
-                  {myEvents.slice(0, 20).map((ev) => (
-                    <li key={ev.id} className="py-2 text-xs flex items-center justify-between gap-2">
-                      <div>
-                        <p className="font-semibold text-slate-900">
-                          {ev.dateStr} · {ev.eventType.replace('_', ' ')}
-                        </p>
-                        <p className="text-[11px] text-slate-500 font-mono">
-                          Sello: {ev.hash.slice(0, 12)} · {ev.branchName}
-                        </p>
-                      </div>
-                      <span className="font-mono font-bold text-slate-800 shrink-0">
-                        {ev.serverTimestamp.slice(11, 16)}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </section>
-
-            {/* 15-day Clarification / Incident Request */}
-            <section className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm space-y-3">
-              <h2 className="text-xs font-bold uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
-                <FileWarning className="w-3.5 h-3.5" /> Solicitar aclaración / incidencia (15 días)
-              </h2>
-              <form onSubmit={handleIncidentSubmit} className="space-y-2.5">
-                <div className="grid grid-cols-2 gap-2">
-                  <input
-                    type="date"
-                    value={incDate}
-                    onChange={(e) => setIncDate(e.target.value)}
-                    className="h-9 rounded-lg border border-slate-300 px-2.5 text-xs"
-                  />
-                  <select
-                    value={incType}
-                    onChange={(e) => setIncType(e.target.value as IncidentType)}
-                    className="h-9 rounded-lg border border-slate-300 px-2.5 text-xs bg-white"
-                  >
-                    <option value="aclaracion_15d">Aclaración de horario</option>
-                    <option value="omision_marcaje">Omisión de marcaje</option>
-                    <option value="falla_tecnica">Falla técnica / luz</option>
-                    <option value="incapacidad">Incapacidad</option>
-                    <option value="vacaciones">Vacaciones</option>
-                  </select>
-                </div>
-                <textarea
-                  value={incDesc}
-                  onChange={(e) => setIncDesc(e.target.value)}
-                  rows={2}
-                  placeholder="Describe brevemente el motivo de tu aclaración..."
-                  className="w-full rounded-lg border border-slate-300 p-2.5 text-xs"
+            <form onSubmit={handleWorkerLogin} className="space-y-3">
+              <div>
+                <label className="block text-xs font-bold text-slate-800 mb-1">
+                  Cédula / Número de empleado o CURP
+                </label>
+                <input
+                  type="text"
+                  value={loginCode}
+                  onChange={(e) => setLoginCode(e.target.value)}
+                  placeholder="Ej. BS-001"
+                  className="w-full h-11 rounded-xl border border-slate-400 px-3 text-sm font-semibold text-slate-950 placeholder:text-slate-500 uppercase focus:outline-none focus:ring-2 focus:ring-slate-900"
                   required
                 />
-                <button
-                  type="submit"
-                  className="w-full h-9 rounded-xl bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 cursor-pointer"
-                >
-                  Enviar aclaración
-                </button>
-              </form>
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-800 mb-1">
+                  PIN / Contraseña
+                </label>
+                <input
+                  type="password"
+                  value={loginPin}
+                  onChange={(e) => setLoginPin(e.target.value)}
+                  placeholder="••••"
+                  className="w-full h-11 rounded-xl border border-slate-400 px-3 text-sm font-semibold text-slate-950 placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-slate-900"
+                  required
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={loggingIn}
+                className="w-full h-11 rounded-xl bg-slate-950 hover:bg-slate-800 text-white text-sm font-bold cursor-pointer disabled:opacity-60"
+              >
+                {loggingIn ? 'Verificando...' : 'Entrar al Checador'}
+              </button>
+            </form>
 
-              {myIncidents.length > 0 && (
-                <div className="pt-2 border-t border-slate-100 space-y-1.5">
-                  {myIncidents.map((inc) => (
-                    <div key={inc.id} className="text-[11px] bg-slate-50 rounded-lg p-2 flex justify-between gap-2">
-                      <span>
-                        <strong>{inc.dateStr}</strong> · {inc.description}
-                      </span>
-                      <span className="font-semibold uppercase text-slate-600 shrink-0">
-                        {inc.status}
-                      </span>
-                    </div>
-                  ))}
+            <div className="pt-3 border-t border-slate-200 space-y-1.5">
+              <p className="text-[11px] font-bold text-slate-700">
+                Accesos de prueba (PIN: <code>1234</code>):
+              </p>
+              <div className="flex flex-wrap gap-1.5">
+                {employees.slice(0, 4).map((emp) => (
+                  <button
+                    key={emp.id}
+                    type="button"
+                    onClick={() => {
+                      setLoginCode(emp.employeeCode);
+                      setLoginPin('1234');
+                    }}
+                    className="px-2.5 py-1 rounded-lg text-[11px] font-semibold border border-slate-300 bg-slate-100 text-slate-900 hover:bg-slate-200 cursor-pointer"
+                  >
+                    {emp.employeeCode} · {emp.name.split(' ')[0]}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </section>
+        ) : (
+          <>
+            {/* Authenticated Employee Card */}
+            <section className="bg-white rounded-2xl border border-slate-300 p-4 shadow-sm space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold uppercase tracking-wider text-slate-700">
+                  {activeEmployee.employeeCode} · Sesión Activa
+                </span>
+                <span className="text-sm font-mono font-bold text-slate-950 tabular-nums">
+                  {nowClock || '--:--:--'}
+                </span>
+              </div>
+
+              <div className="rounded-xl bg-slate-100 border border-slate-300 p-3 flex items-start justify-between gap-2">
+                <div>
+                  <p className="text-sm font-bold text-slate-950">{activeEmployee.name}</p>
+                  <p className="text-xs font-medium text-slate-800">
+                    {activeEmployee.role} · {targetBranch?.name}
+                  </p>
+                  <p className="text-[11px] font-mono font-semibold text-slate-700 mt-0.5">
+                    CURP: {activeEmployee.curp}
+                  </p>
+                </div>
+                <div className="text-right shrink-0 space-y-1">
+                  <span
+                    className={[
+                      'inline-block text-[11px] font-bold px-2.5 py-1 rounded-full',
+                      activeEmployee.scheme === 'overtime_bonus'
+                        ? 'bg-blue-100 text-blue-900'
+                        : 'bg-emerald-100 text-emerald-900',
+                    ].join(' ')}
+                  >
+                    {activeEmployee.scheme === 'overtime_bonus'
+                      ? 'Esquema Bono / Extra'
+                      : `Jornada ${activeEmployee.weeklyLimitHours}h`}
+                  </span>
+                  <p className="text-[11px] font-mono font-bold text-slate-800">
+                    Semana: {myWeeklyHours}h / {activeEmployee.weeklyLimitHours}h
+                  </p>
+                </div>
+              </div>
+
+              {hasOvertimeStartToday && !hasOvertimeBonusToday && (
+                <div className="rounded-xl bg-blue-50 border border-blue-300 p-2.5 flex items-center gap-2 text-xs font-semibold text-blue-950">
+                  <BellRing className="w-4 h-4 text-blue-700 shrink-0" />
+                  <span>
+                    Cumpliste tus {activeEmployee.weeklyLimitHours}h semanales. Tu salida ordinaria se cerró automáticamente y estás sumando en <strong>Bono / Horas Extra</strong>.
+                  </span>
                 </div>
               )}
             </section>
-          </div>
+
+            {/* GPS Anticheat Status */}
+            <section className="bg-white rounded-2xl border border-slate-300 p-4 shadow-sm space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <MapPin
+                    className={`w-4 h-4 ${insideGeofence ? 'text-emerald-700' : 'text-rose-700'}`}
+                  />
+                  <span className="text-xs font-bold text-slate-900">
+                    Geolocalización Antitrampa
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={requestGps}
+                  className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-800 hover:text-slate-950 cursor-pointer"
+                >
+                  <RefreshCw className="w-3 h-3" /> Actualizar GPS
+                </button>
+              </div>
+
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-medium text-slate-800">
+                  {gpsError
+                    ? gpsError
+                    : distanceMeters !== null && targetBranch
+                    ? `Distancia a ${targetBranch.name}: ${formatDistance(distanceMeters)}`
+                    : 'Obteniendo coordenadas GPS...'}
+                </span>
+                <span
+                  className={[
+                    'px-2.5 py-0.5 rounded-full text-[11px] font-bold',
+                    insideGeofence ? 'bg-emerald-100 text-emerald-900' : 'bg-rose-100 text-rose-900',
+                  ].join(' ')}
+                >
+                  {insideGeofence ? 'En sede' : 'Fuera de sede'}
+                </span>
+              </div>
+
+              <div className="flex items-center justify-between pt-2 border-t border-slate-200 text-[11px] text-slate-700">
+                <span className="inline-flex items-center gap-1 font-medium">
+                  <Smartphone className="w-3.5 h-3.5" /> Equipo: <code>{deviceId || '...'}</code>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setSimulateInBranch((v) => !v)}
+                  className={[
+                    'px-2.5 py-1 rounded-lg font-bold border cursor-pointer transition-colors',
+                    simulateInBranch
+                      ? 'bg-emerald-700 text-white border-emerald-700'
+                      : 'bg-slate-100 text-slate-900 border-slate-400 hover:bg-slate-200',
+                  ].join(' ')}
+                >
+                  {simulateInBranch ? 'Demo GPS: En sede ✓' : 'Simular GPS en sede'}
+                </button>
+              </div>
+            </section>
+
+            {/* Sub-navigation: Checar vs Mis Registros */}
+            <div className="grid grid-cols-2 gap-2 bg-slate-300/70 p-1 rounded-xl">
+              <button
+                type="button"
+                onClick={() => setActiveTab('punch')}
+                className={[
+                  'py-2 rounded-lg text-xs font-bold transition-colors cursor-pointer',
+                  activeTab === 'punch' ? 'bg-white text-slate-950 shadow-sm' : 'text-slate-800',
+                ].join(' ')}
+              >
+                Checador (4 Botones)
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('history')}
+                className={[
+                  'py-2 rounded-lg text-xs font-bold transition-colors cursor-pointer',
+                  activeTab === 'history' ? 'bg-white text-slate-950 shadow-sm' : 'text-slate-800',
+                ].join(' ')}
+              >
+                Mis Registros (15 días)
+              </button>
+            </div>
+
+            {feedback && (
+              <div
+                role="status"
+                className={[
+                  'rounded-xl p-3 text-xs font-semibold flex items-start gap-2 border',
+                  feedback.type === 'ok'
+                    ? 'bg-emerald-50 text-emerald-950 border-emerald-300'
+                    : 'bg-rose-50 text-rose-950 border-rose-300',
+                ].join(' ')}
+              >
+                {feedback.type === 'ok' ? (
+                  <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-700 mt-0.5" />
+                ) : (
+                  <AlertTriangle className="w-4 h-4 shrink-0 text-rose-700 mt-0.5" />
+                )}
+                <span>{feedback.text}</span>
+              </div>
+            )}
+
+            {activeTab === 'punch' ? (
+              <>
+                <section className="grid grid-cols-2 gap-3">
+                  <button
+                    type="button"
+                    disabled={submitting}
+                    onClick={() => handlePunch('entry')}
+                    className="h-28 rounded-2xl bg-emerald-600 hover:bg-emerald-700 active:scale-[0.98] disabled:opacity-50 text-white p-4 flex flex-col items-center justify-center gap-2 shadow-sm transition-all cursor-pointer"
+                  >
+                    <LogIn className="w-7 h-7" />
+                    <span className="font-bold text-base">Entrada</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={submitting}
+                    onClick={() => handlePunch(onLunchNow ? 'lunch_end' : 'lunch_start')}
+                    className="h-28 rounded-2xl bg-amber-500 hover:bg-amber-600 active:scale-[0.98] disabled:opacity-50 text-slate-950 p-4 flex flex-col items-center justify-center gap-2 shadow-sm transition-all cursor-pointer"
+                  >
+                    <Coffee className="w-7 h-7" />
+                    <span className="font-bold text-base">
+                      {onLunchNow ? 'Fin Comida' : 'Comida'}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={submitting}
+                    onClick={() => handlePunch('exit')}
+                    className="h-28 rounded-2xl bg-rose-600 hover:bg-rose-700 active:scale-[0.98] disabled:opacity-50 text-white p-4 flex flex-col items-center justify-center gap-2 shadow-sm transition-all cursor-pointer"
+                  >
+                    <LogOut className="w-7 h-7" />
+                    <span className="font-bold text-base">Salida</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={submitting || !canUseOvertimeBonus}
+                    onClick={() => setOvertimePopupOpen(true)}
+                    className="h-28 rounded-2xl bg-blue-600 hover:bg-blue-700 active:scale-[0.98] disabled:bg-slate-300 disabled:text-slate-800 disabled:cursor-not-allowed text-white p-4 flex flex-col items-center justify-center gap-1.5 shadow-sm transition-all cursor-pointer"
+                  >
+                    <Award className="w-7 h-7" />
+                    <span className="font-bold text-base">Bono / Extra</span>
+                    <span className="text-[10px] font-semibold leading-tight text-center">
+                      {activeEmployee.scheme !== 'overtime_bonus'
+                        ? 'Solo personal asignado'
+                        : myWeeklyHours < activeEmployee.weeklyLimitHours
+                        ? `Requiere ${activeEmployee.weeklyLimitHours}h (${myWeeklyHours}h)`
+                        : `Activo (${myWeeklyHours}h)`}
+                    </span>
+                  </button>
+                </section>
+
+                <section className="bg-white rounded-2xl border border-slate-300 p-4 shadow-sm space-y-2.5">
+                  <h2 className="text-xs font-bold uppercase tracking-wider text-slate-800 flex items-center gap-1.5">
+                    <Clock className="w-3.5 h-3.5" /> Checadas de hoy ({todayStr})
+                  </h2>
+                  {myTodayEvents.length === 0 ? (
+                    <p className="text-xs font-medium text-slate-700">Aún no tienes registros hoy.</p>
+                  ) : (
+                    <ul className="divide-y divide-slate-200">
+                      {myTodayEvents.map((ev) => (
+                        <li key={ev.id} className="py-2 flex items-center justify-between text-xs">
+                          <div>
+                            <span className="font-bold text-slate-950 capitalize">
+                              {ev.eventType.replace('_', ' ')}
+                            </span>
+                            <span className="text-slate-700 ml-2 font-medium">
+                              {ev.distanceMeters} m · {ev.method}
+                            </span>
+                          </div>
+                          <span className="font-mono font-bold text-slate-950">
+                            {new Date(ev.serverTimestamp).toLocaleTimeString('es-MX', {
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </section>
+              </>
+            ) : (
+              <div className="space-y-4">
+                <section className="bg-white rounded-2xl border border-slate-300 p-4 shadow-sm space-y-3">
+                  <h2 className="text-xs font-bold uppercase tracking-wider text-slate-800">
+                    Historial Inmutable (Derecho de consulta · 15 días)
+                  </h2>
+                  {myEvents.length === 0 ? (
+                    <p className="text-xs font-medium text-slate-700">Sin registros recientes.</p>
+                  ) : (
+                    <ul className="divide-y divide-slate-200 max-h-64 overflow-y-auto">
+                      {myEvents.slice(0, 20).map((ev) => (
+                        <li key={ev.id} className="py-2 text-xs flex items-center justify-between gap-2">
+                          <div>
+                            <p className="font-bold text-slate-950">
+                              {ev.dateStr} · {ev.eventType.replace('_', ' ')}
+                            </p>
+                            <p className="text-[11px] text-slate-700 font-mono">
+                              Sello: {ev.hash.slice(0, 12)} · {ev.branchName}
+                            </p>
+                          </div>
+                          <span className="font-mono font-bold text-slate-950 shrink-0">
+                            {ev.serverTimestamp.slice(11, 16)}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </section>
+
+                <section className="bg-white rounded-2xl border border-slate-300 p-4 shadow-sm space-y-3">
+                  <h2 className="text-xs font-bold uppercase tracking-wider text-slate-800 flex items-center gap-1.5">
+                    <FileWarning className="w-3.5 h-3.5" /> Solicitar aclaración / incidencia (15 días)
+                  </h2>
+                  <form onSubmit={handleIncidentSubmit} className="space-y-2.5">
+                    <div className="grid grid-cols-2 gap-2">
+                      <input
+                        type="date"
+                        value={incDate}
+                        onChange={(e) => setIncDate(e.target.value)}
+                        className="h-9 rounded-lg border border-slate-400 px-2.5 text-xs text-slate-950 font-medium"
+                      />
+                      <select
+                        value={incType}
+                        onChange={(e) => setIncType(e.target.value as IncidentType)}
+                        className="h-9 rounded-lg border border-slate-400 px-2.5 text-xs bg-white text-slate-950 font-medium"
+                      >
+                        <option value="aclaracion_15d">Aclaración de horario</option>
+                        <option value="omision_marcaje">Omisión de marcaje</option>
+                        <option value="falla_tecnica">Falla técnica / luz</option>
+                        <option value="incapacidad">Incapacidad</option>
+                        <option value="vacaciones">Vacaciones</option>
+                      </select>
+                    </div>
+                    <textarea
+                      value={incDesc}
+                      onChange={(e) => setIncDesc(e.target.value)}
+                      rows={2}
+                      placeholder="Describe brevemente el motivo de tu aclaración..."
+                      className="w-full rounded-lg border border-slate-400 p-2.5 text-xs text-slate-950 placeholder:text-slate-600"
+                      required
+                    />
+                    <button
+                      type="submit"
+                      className="w-full h-9 rounded-xl bg-slate-950 text-white text-xs font-bold hover:bg-slate-800 cursor-pointer"
+                    >
+                      Enviar aclaración
+                    </button>
+                  </form>
+
+                  {myIncidents.length > 0 && (
+                    <div className="pt-2 border-t border-slate-200 space-y-1.5">
+                      {myIncidents.map((inc) => (
+                        <div key={inc.id} className="text-[11px] bg-slate-100 rounded-lg p-2 flex justify-between gap-2 text-slate-900">
+                          <span>
+                            <strong>{inc.dateStr}</strong> · {inc.description}
+                          </span>
+                          <span className="font-bold uppercase text-slate-800 shrink-0">
+                            {inc.status}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </section>
+              </div>
+            )}
+          </>
         )}
       </main>
 
+      {/* Auto Weekly Cap Notification Modal */}
+      {autoCapAlert && (
+        <div className="fixed inset-0 z-50 bg-slate-950/70 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-sm w-full p-5 space-y-4 shadow-xl border border-slate-300">
+            <div className="flex items-center gap-2 text-blue-700">
+              <BellRing className="w-6 h-6" />
+              <h3 className="font-bold text-base text-slate-950">
+                ¡Cumpliste tus {autoCapAlert.hours}h semanales!
+              </h3>
+            </div>
+            <p className="text-xs text-slate-800 leading-relaxed">
+              {autoCapAlert.mode === 'overtime_started'
+                ? 'Tu salida ordinaria se registró automáticamente y desde este momento tu jornada está sumando en Bono / Horas Extra. Presiona "Bono / Extra" cuando termines tu turno.'
+                : 'Tu salida ordinaria se registró automáticamente al alcanzar tu tope semanal de horas.'}
+            </p>
+            <button
+              type="button"
+              onClick={() => setAutoCapAlert(null)}
+              className="w-full h-10 rounded-xl bg-slate-950 text-white text-xs font-bold cursor-pointer"
+            >
+              Entendido
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Overtime / Bonus Confirmation Modal */}
       {overtimePopupOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-sm w-full p-5 space-y-4 shadow-xl">
+        <div className="fixed inset-0 z-50 bg-slate-950/70 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-sm w-full p-5 space-y-4 shadow-xl border border-slate-300">
             <div className="flex items-center gap-2 text-blue-700">
               <Award className="w-6 h-6" />
-              <h3 className="font-bold text-base">Confirmar Bono / Horas Extra</h3>
+              <h3 className="font-bold text-base text-slate-950">Confirmar Bono / Horas Extra</h3>
             </div>
-            <p className="text-xs text-slate-600 leading-relaxed">
-              Al confirmar este botón registras tu cierre de jornada bajo la modalidad de{' '}
+            <p className="text-xs text-slate-800 leading-relaxed">
+              Al confirmar este botón registras tu cierre de turno bajo la modalidad de{' '}
               <strong>Horas Extraordinarias / Bono</strong> para nómina, quedando asentado con fecha,
               hora exacta y ubicación GPS conforme al DOF 16/12/2026.
             </p>
@@ -831,7 +1026,7 @@ export default function WorkerChecadorPage() {
               <button
                 type="button"
                 onClick={() => setOvertimePopupOpen(false)}
-                className="flex-1 h-10 rounded-xl border border-slate-300 text-xs font-semibold text-slate-700 cursor-pointer"
+                className="flex-1 h-10 rounded-xl border border-slate-400 text-xs font-bold text-slate-900 cursor-pointer"
               >
                 Cancelar
               </button>
@@ -841,7 +1036,7 @@ export default function WorkerChecadorPage() {
                   setOvertimePopupOpen(false);
                   void handlePunch('overtime_bonus');
                 }}
-                className="flex-1 h-10 rounded-xl bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700 cursor-pointer"
+                className="flex-1 h-10 rounded-xl bg-blue-600 text-white text-xs font-bold hover:bg-blue-700 cursor-pointer"
               >
                 Confirmar y Registrar
               </button>

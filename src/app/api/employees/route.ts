@@ -22,6 +22,7 @@ export async function POST(req: Request) {
     scheme: (body.scheme as WorkScheme) || 'reduced',
     weeklyLimitHours: Number(body.weeklyLimitHours) || 46,
     dailyLimitHours: Number(body.dailyLimitHours) || 8,
+    pin: body.pin?.trim() || '1234',
     active: true,
   };
 
@@ -37,6 +38,7 @@ export async function POST(req: Request) {
       scheme: created.scheme,
       weekly_limit_hours: created.weeklyLimitHours,
       daily_limit_hours: created.dailyLimitHours,
+      pin: created.pin,
       active: true,
     });
     if (error) {
@@ -54,9 +56,15 @@ export async function POST(req: Request) {
 export async function PATCH(req: Request) {
   const body = (await req.json()) as {
     id?: string;
+    employeeCode?: string;
+    curp?: string;
+    name?: string;
+    role?: string;
+    branchId?: string;
     scheme?: WorkScheme;
     weeklyLimitHours?: number;
     dailyLimitHours?: number;
+    pin?: string;
     resetDevice?: boolean;
     active?: boolean;
     employer?: Partial<EmployerInfo>;
@@ -89,9 +97,15 @@ export async function PATCH(req: Request) {
 
   if (sb) {
     const patch: Record<string, unknown> = {};
+    if (body.employeeCode !== undefined) patch.employee_code = body.employeeCode.trim().toUpperCase();
+    if (body.curp !== undefined) patch.curp = body.curp.trim().toUpperCase();
+    if (body.name !== undefined) patch.name = body.name.trim();
+    if (body.role !== undefined) patch.role = body.role.trim();
+    if (body.branchId !== undefined) patch.branch_id = body.branchId;
     if (body.scheme !== undefined) patch.scheme = body.scheme;
-    if (body.weeklyLimitHours !== undefined) patch.weekly_limit_hours = body.weeklyLimitHours;
-    if (body.dailyLimitHours !== undefined) patch.daily_limit_hours = body.dailyLimitHours;
+    if (body.weeklyLimitHours !== undefined) patch.weekly_limit_hours = Number(body.weeklyLimitHours);
+    if (body.dailyLimitHours !== undefined) patch.daily_limit_hours = Number(body.dailyLimitHours);
+    if (body.pin !== undefined && body.pin.trim()) patch.pin = body.pin.trim();
     if (body.active !== undefined) patch.active = body.active;
     if (body.resetDevice) patch.bound_device_id = null;
 
@@ -116,9 +130,15 @@ export async function PATCH(req: Request) {
   const current = db.employees[idx];
   const updated: Employee = {
     ...current,
+    employeeCode: body.employeeCode ? body.employeeCode.trim().toUpperCase() : current.employeeCode,
+    curp: body.curp ? body.curp.trim().toUpperCase() : current.curp,
+    name: body.name ? body.name.trim() : current.name,
+    role: body.role ? body.role.trim() : current.role,
+    branchId: body.branchId ?? current.branchId,
     scheme: body.scheme ?? current.scheme,
     weeklyLimitHours: body.weeklyLimitHours ?? current.weeklyLimitHours,
     dailyLimitHours: body.dailyLimitHours ?? current.dailyLimitHours,
+    pin: body.pin?.trim() ? body.pin.trim() : current.pin,
     active: body.active ?? current.active,
     boundDeviceId: body.resetDevice ? undefined : current.boundDeviceId,
   };

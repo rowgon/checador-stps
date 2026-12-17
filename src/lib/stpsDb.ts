@@ -116,6 +116,7 @@ export const EMPLOYEES_SEED: Employee[] = [
     scheme: 'overtime_bonus',
     weeklyLimitHours: 46,
     dailyLimitHours: 8,
+    pin: '1234',
     active: true,
   },
   {
@@ -128,6 +129,7 @@ export const EMPLOYEES_SEED: Employee[] = [
     scheme: 'reduced',
     weeklyLimitHours: 46,
     dailyLimitHours: 8,
+    pin: '1234',
     active: true,
   },
   {
@@ -140,6 +142,7 @@ export const EMPLOYEES_SEED: Employee[] = [
     scheme: 'overtime_bonus',
     weeklyLimitHours: 46,
     dailyLimitHours: 8,
+    pin: '1234',
     active: true,
   },
   {
@@ -152,6 +155,7 @@ export const EMPLOYEES_SEED: Employee[] = [
     scheme: 'reduced',
     weeklyLimitHours: 46,
     dailyLimitHours: 8,
+    pin: '1234',
     active: true,
   },
   {
@@ -164,6 +168,7 @@ export const EMPLOYEES_SEED: Employee[] = [
     scheme: 'overtime_bonus',
     weeklyLimitHours: 46,
     dailyLimitHours: 8,
+    pin: '1234',
     active: true,
   },
   {
@@ -176,6 +181,7 @@ export const EMPLOYEES_SEED: Employee[] = [
     scheme: 'reduced',
     weeklyLimitHours: 40,
     dailyLimitHours: 7,
+    pin: '1234',
     active: true,
   },
 ];
@@ -663,6 +669,7 @@ export async function loadChecadorStateAsync(): Promise<{
     scheme: e.scheme,
     weeklyLimitHours: e.weekly_limit_hours,
     dailyLimitHours: e.daily_limit_hours,
+    pin: e.pin ?? '1234',
     boundDeviceId: e.bound_device_id ?? undefined,
     active: e.active,
   }));

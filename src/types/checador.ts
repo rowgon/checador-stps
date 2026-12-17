@@ -5,9 +5,10 @@ export type AttendanceEventType =
   | 'lunch_start'
   | 'lunch_end'
   | 'exit'
+  | 'overtime_start'
   | 'overtime_bonus';
 
-export type PunchMethod = 'app' | 'qr' | 'offline_sync';
+export type PunchMethod = 'app' | 'qr' | 'offline_sync' | 'auto_cap';
 
 export type IncidentType =
   | 'omision_marcaje'
@@ -44,6 +45,7 @@ export interface Employee {
   scheme: WorkScheme;
   weeklyLimitHours: number;
   dailyLimitHours: number;
+  pin?: string;
   boundDeviceId?: string;
   active: boolean;
 }

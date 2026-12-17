@@ -7,9 +7,11 @@ import {
   Building2,
   Check,
   Download,
+  Edit3,
   FileJson,
   FileSpreadsheet,
   FileText,
+  Lock,
   Printer,
   QrCode,
   ShieldCheck,
@@ -27,6 +29,8 @@ import type {
   IncidentRecord,
   WorkScheme,
 } from '@/types/checador';
+
+const ADMIN_AUTH_KEY = 'checador:adminAuth';
 
 function computeClientSummaries(
   employees: Employee[],
@@ -115,6 +119,12 @@ function computeClientSummaries(
 }
 
 export default function AdminStpsPage() {
+  const [adminUser, setAdminUser] = useState<{ email: string; name: string } | null>(null);
+  const [loginEmail, setLoginEmail] = useState('sergio@barbershop.mx');
+  const [loginPassword, setLoginPassword] = useState('');
+  const [loginError, setLoginError] = useState<string | null>(null);
+  const [loggingIn, setLoggingIn] = useState(false);
+
   const [employer, setEmployer] = useState<EmployerInfo | null>(null);
   const [branches, setBranches] = useState<Branch[]>([]);
   const [employees, setEmployees] = useState<Employee[]>([]);
@@ -127,17 +137,20 @@ export default function AdminStpsPage() {
   const [branchFilter, setBranchFilter] = useState<string>('all');
   const [notice, setNotice] = useState<string | null>(null);
 
-  // QR previews
   const [qrDataUrls, setQrDataUrls] = useState<Record<string, string>>({});
 
   // New employee form
   const [newCode, setNewCode] = useState('');
   const [newCurp, setNewCurp] = useState('');
   const [newName, setNewName] = useState('');
-  const newRole = 'Barbero';
+  const [newRole, setNewRole] = useState('Barbero');
   const [newBranch, setNewBranch] = useState('recreo');
   const [newScheme, setNewScheme] = useState<WorkScheme>('reduced');
   const [newWeeklyLimit, setNewWeeklyLimit] = useState('46');
+  const [newPin, setNewPin] = useState('1234');
+
+  // Edit employee modal
+  const [editingEmp, setEditingEmp] = useState<Employee | null>(null);
 
   const loadState = useCallback(async () => {
     const res = await fetch('/api/state', { cache: 'no-store' });
@@ -153,11 +166,23 @@ export default function AdminStpsPage() {
 
   useEffect(() => {
     let active = true;
+    Promise.resolve().then(() => {
+      if (!active) return;
+      const saved = window.localStorage.getItem(ADMIN_AUTH_KEY);
+      if (saved) {
+        try {
+          setAdminUser(JSON.parse(saved));
+        } catch {
+          // Ignore
+        }
+      }
+      setSelectedDate((prev) => prev || new Date().toISOString().slice(0, 10));
+    });
+
     fetch('/api/state', { cache: 'no-store' })
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (!active || !data) return;
-        setSelectedDate((prev) => prev || new Date(Date.now() - 86400000).toISOString().slice(0, 10));
         setEmployer(data.employer);
         setBranches(data.branches);
         setEmployees(data.employees);
@@ -187,6 +212,36 @@ export default function AdminStpsPage() {
       .catch(() => {});
   }, [tab, branches]);
 
+  const handleAdminLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLoggingIn(true);
+    setLoginError(null);
+    try {
+      const res = await fetch('/api/auth', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          role: 'admin',
+          username: loginEmail,
+          password: loginPassword,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setLoginError(data.error || 'Credenciales inválidas.');
+      } else {
+        const userObj = { email: data.email, name: data.name };
+        setAdminUser(userObj);
+        window.localStorage.setItem(ADMIN_AUTH_KEY, JSON.stringify(userObj));
+        setLoginPassword('');
+      }
+    } catch {
+      setLoginError('Error de conexión.');
+    } finally {
+      setLoggingIn(false);
+    }
+  };
+
   const summaries = useMemo(() => {
     const filteredEmps =
       branchFilter === 'all' ? employees : employees.filter((e) => e.branchId === branchFilter);
@@ -210,7 +265,7 @@ export default function AdminStpsPage() {
 
   const updateEmployee = async (
     id: string,
-    patch: { scheme?: WorkScheme; weeklyLimitHours?: number; resetDevice?: boolean }
+    patch: Partial<Employee> & { resetDevice?: boolean }
   ) => {
     const res = await fetch('/api/employees', {
       method: 'PATCH',
@@ -218,9 +273,27 @@ export default function AdminStpsPage() {
       body: JSON.stringify({ id, ...patch }),
     });
     if (res.ok) {
-      setNotice('Configuración del trabajador actualizada.');
+      setNotice('Ficha del trabajador actualizada correctamente.');
       await loadState();
     }
+  };
+
+  const handleSaveEditedEmployee = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingEmp) return;
+    await updateEmployee(editingEmp.id, {
+      employeeCode: editingEmp.employeeCode,
+      curp: editingEmp.curp,
+      name: editingEmp.name,
+      role: editingEmp.role,
+      branchId: editingEmp.branchId,
+      scheme: editingEmp.scheme,
+      weeklyLimitHours: editingEmp.weeklyLimitHours,
+      dailyLimitHours: editingEmp.dailyLimitHours,
+      pin: editingEmp.pin,
+      active: editingEmp.active,
+    });
+    setEditingEmp(null);
   };
 
   const handleCreateEmployee = async (e: React.FormEvent) => {
@@ -236,13 +309,16 @@ export default function AdminStpsPage() {
         branchId: newBranch,
         scheme: newScheme,
         weeklyLimitHours: Number(newWeeklyLimit) || 46,
+        pin: newPin || '1234',
       }),
     });
     if (res.ok) {
       setNewCode('');
       setNewCurp('');
       setNewName('');
-      setNotice('Trabajador dado de alta con CURP y cédula.');
+      setNewRole('Barbero');
+      setNewPin('1234');
+      setNotice('Trabajador dado de alta con CURP, cédula y PIN.');
       await loadState();
     }
   };
@@ -272,31 +348,137 @@ export default function AdminStpsPage() {
     }
   };
 
+  if (!adminUser) {
+    return (
+      <div className="min-h-screen bg-slate-100 flex items-center justify-center p-4 text-slate-950">
+        <div className="bg-white rounded-2xl border border-slate-300 shadow-sm max-w-md w-full p-6 space-y-5">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-slate-950 text-white flex items-center justify-center">
+              <Lock className="w-5 h-5" />
+            </div>
+            <div>
+              <h1 className="font-bold text-lg text-slate-950">Panel Administrativo STPS</h1>
+              <p className="text-xs font-medium text-slate-700">
+                Acceso exclusivo para administrador · DOF 16/12/2026
+              </p>
+            </div>
+          </div>
+
+          {loginError && (
+            <div className="rounded-xl bg-rose-50 border border-rose-300 p-3 text-xs font-semibold text-rose-900">
+              {loginError}
+            </div>
+          )}
+
+          <form onSubmit={handleAdminLogin} className="space-y-3.5">
+            <div>
+              <label className="block text-xs font-bold text-slate-800 mb-1">
+                Correo de administrador
+              </label>
+              <input
+                type="email"
+                value={loginEmail}
+                onChange={(e) => setLoginEmail(e.target.value)}
+                className="w-full h-10 rounded-xl border border-slate-400 px-3 text-sm font-medium text-slate-950"
+                required
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-slate-800 mb-1">Contraseña</label>
+              <input
+                type="password"
+                value={loginPassword}
+                onChange={(e) => setLoginPassword(e.target.value)}
+                placeholder="••••••••"
+                className="w-full h-10 rounded-xl border border-slate-400 px-3 text-sm font-medium text-slate-950"
+                required
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={loggingIn}
+              className="w-full h-10 rounded-xl bg-slate-950 hover:bg-slate-800 text-white text-sm font-bold cursor-pointer"
+            >
+              {loggingIn ? 'Verificando...' : 'Iniciar sesión'}
+            </button>
+          </form>
+
+          <div className="pt-3 border-t border-slate-200 text-xs text-slate-700 space-y-1.5">
+            <p className="font-bold text-slate-900">Accesos demo:</p>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setLoginEmail('sergio@barbershop.mx');
+                  setLoginPassword('Sergio2026!');
+                }}
+                className="px-2.5 py-1 rounded-lg bg-slate-100 border border-slate-300 font-semibold text-slate-900 hover:bg-slate-200 cursor-pointer"
+              >
+                Sergio (sergio@barbershop.mx)
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setLoginEmail('admin@barbershop.mx');
+                  setLoginPassword('Admin2026!');
+                }}
+                className="px-2.5 py-1 rounded-lg bg-slate-100 border border-slate-300 font-semibold text-slate-900 hover:bg-slate-200 cursor-pointer"
+              >
+                Admin (admin@barbershop.mx)
+              </button>
+            </div>
+          </div>
+
+          <div className="text-center">
+            <Link href="/" className="text-xs font-bold text-slate-700 hover:text-slate-950 underline">
+              ← Volver al Checador Móvil
+            </Link>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
-    <div className="min-h-screen bg-slate-50 pb-12">
-      <header className="bg-slate-900 text-white px-6 py-4 print:hidden">
+    <div className="min-h-screen bg-slate-100 pb-12 text-slate-950">
+      <header className="bg-slate-950 text-white px-6 py-4 print:hidden">
         <div className="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-3">
             <ShieldCheck className="w-6 h-6 text-emerald-400" />
             <div>
               <h1 className="font-bold text-base">Panel Administrativo STPS · DOF 16/12/2026</h1>
-              <p className="text-xs text-slate-300">
+              <p className="text-xs text-slate-200">
                 {employer?.razonSocial} · RFC {employer?.rfc} · Reg. Patronal {employer?.registroPatronal}
               </p>
             </div>
           </div>
-          <Link
-            href="/"
-            className="text-xs font-semibold px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white transition-colors"
-          >
-            Ir al Checador Móvil
-          </Link>
+          <div className="flex items-center gap-2.5">
+            <span className="text-xs text-slate-200 font-medium hidden sm:inline">
+              {adminUser.name}
+            </span>
+            <Link
+              href="/"
+              className="text-xs font-semibold px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white transition-colors"
+            >
+              Ir al Checador Móvil
+            </Link>
+            <button
+              type="button"
+              onClick={() => {
+                setAdminUser(null);
+                window.localStorage.removeItem(ADMIN_AUTH_KEY);
+              }}
+              className="text-xs font-semibold px-3 py-2 rounded-xl bg-slate-800 hover:bg-rose-700 border border-slate-700 text-white cursor-pointer"
+            >
+              Salir
+            </button>
+          </div>
         </div>
       </header>
 
       <main className="max-w-6xl mx-auto px-4 sm:px-6 pt-6 space-y-6">
         {notice && (
-          <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-4 py-2.5 text-xs font-medium text-emerald-900 flex items-center justify-between print:hidden">
+          <div className="rounded-xl bg-emerald-50 border border-emerald-300 px-4 py-2.5 text-xs font-semibold text-emerald-950 flex items-center justify-between print:hidden">
             <span>{notice}</span>
             <button type="button" onClick={() => setNotice(null)} className="cursor-pointer">
               <X className="w-4 h-4" />
@@ -305,10 +487,10 @@ export default function AdminStpsPage() {
         )}
 
         {/* Navigation Tabs */}
-        <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-3 print:hidden">
+        <div className="flex flex-wrap gap-2 border-b border-slate-300 pb-3 print:hidden">
           {[
             { id: 'report', label: 'Reportes y Exportación STPS', icon: FileText },
-            { id: 'employees', label: 'Plantilla y Esquemas (46h / Bono)', icon: Users },
+            { id: 'employees', label: 'Plantilla, Fichas y Bono', icon: Users },
             { id: 'incidents', label: `Aclaraciones 15d (${kpis.pendingInc})`, icon: FileSpreadsheet },
             { id: 'qr', label: 'Códigos QR por Sede (9)', icon: QrCode },
             { id: 'employer', label: 'Datos del Empleador', icon: Building2 },
@@ -320,10 +502,10 @@ export default function AdminStpsPage() {
                 type="button"
                 onClick={() => setTab(item.id as typeof tab)}
                 className={[
-                  'inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold cursor-pointer transition-colors',
+                  'inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold cursor-pointer transition-colors',
                   tab === item.id
-                    ? 'bg-slate-900 text-white'
-                    : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-100',
+                    ? 'bg-slate-950 text-white'
+                    : 'bg-white text-slate-900 border border-slate-300 hover:bg-slate-200',
                 ].join(' ')}
               >
                 <Icon className="w-4 h-4" />
@@ -337,36 +519,36 @@ export default function AdminStpsPage() {
         {tab === 'report' && (
           <div className="space-y-5">
             <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-              <div className="bg-white rounded-2xl border border-slate-200 p-4">
-                <p className="text-xs text-slate-500">Asistencias ({selectedDate})</p>
-                <p className="text-2xl font-bold text-slate-900 mt-1">{kpis.worked}</p>
+              <div className="bg-white rounded-2xl border border-slate-300 p-4">
+                <p className="text-xs font-semibold text-slate-700">Asistencias ({selectedDate})</p>
+                <p className="text-2xl font-bold text-slate-950 mt-1">{kpis.worked}</p>
               </div>
-              <div className="bg-white rounded-2xl border border-slate-200 p-4">
-                <p className="text-xs text-slate-500">En Descanso / Sin marca</p>
-                <p className="text-2xl font-bold text-slate-900 mt-1">{kpis.rest}</p>
+              <div className="bg-white rounded-2xl border border-slate-300 p-4">
+                <p className="text-xs font-semibold text-slate-700">En Descanso / Sin marca</p>
+                <p className="text-2xl font-bold text-slate-950 mt-1">{kpis.rest}</p>
               </div>
-              <div className="bg-white rounded-2xl border border-slate-200 p-4">
-                <p className="text-xs text-slate-500">Horas Ordinarias</p>
+              <div className="bg-white rounded-2xl border border-slate-300 p-4">
+                <p className="text-xs font-semibold text-slate-700">Horas Ordinarias</p>
                 <p className="text-2xl font-bold text-emerald-700 mt-1">{kpis.ordinary} h</p>
               </div>
-              <div className="bg-white rounded-2xl border border-slate-200 p-4">
-                <p className="text-xs text-slate-500">Horas Extra / Bono</p>
+              <div className="bg-white rounded-2xl border border-slate-300 p-4">
+                <p className="text-xs font-semibold text-slate-700">Horas Extra / Bono</p>
                 <p className="text-2xl font-bold text-blue-700 mt-1">{kpis.overtime} h</p>
               </div>
             </div>
 
-            <div className="bg-white rounded-2xl border border-slate-200 p-4 flex flex-wrap items-center justify-between gap-3 print:hidden">
+            <div className="bg-white rounded-2xl border border-slate-300 p-4 flex flex-wrap items-center justify-between gap-3 print:hidden">
               <div className="flex flex-wrap items-center gap-2.5">
                 <input
                   type="date"
                   value={selectedDate}
                   onChange={(e) => setSelectedDate(e.target.value)}
-                  className="h-9 rounded-xl border border-slate-300 px-3 text-xs"
+                  className="h-9 rounded-xl border border-slate-400 px-3 text-xs font-semibold text-slate-950"
                 />
                 <select
                   value={branchFilter}
                   onChange={(e) => setBranchFilter(e.target.value)}
-                  className="h-9 rounded-xl border border-slate-300 px-3 text-xs bg-white"
+                  className="h-9 rounded-xl border border-slate-400 px-3 text-xs font-semibold text-slate-950 bg-white"
                 >
                   <option value="all">Todas las sucursales (9)</option>
                   {branches.map((b) => (
@@ -380,29 +562,29 @@ export default function AdminStpsPage() {
               <div className="flex flex-wrap items-center gap-2">
                 <a
                   href={`/api/export?format=csv&date=${selectedDate}`}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold"
                 >
                   <FileSpreadsheet className="w-4 h-4" /> Exportar .CSV
                 </a>
                 <a
                   href={`/api/export?format=json&date=${selectedDate}`}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-xs font-bold"
                 >
                   <FileJson className="w-4 h-4" /> Exportar .JSON
                 </a>
                 <button
                   type="button"
                   onClick={() => window.print()}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-950 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer"
                 >
                   <Printer className="w-4 h-4" /> Imprimir / .PDF
                 </button>
               </div>
             </div>
 
-            <div className="bg-white rounded-2xl border border-slate-200 overflow-x-auto">
+            <div className="bg-white rounded-2xl border border-slate-300 overflow-x-auto">
               <table className="w-full text-left border-collapse text-xs">
-                <thead className="bg-slate-100 text-slate-600 uppercase text-[11px]">
+                <thead className="bg-slate-200 text-slate-900 uppercase text-[11px] font-bold">
                   <tr>
                     <th className="p-3">Cédula</th>
                     <th className="p-3">Trabajador / CURP</th>
@@ -416,37 +598,37 @@ export default function AdminStpsPage() {
                     <th className="p-3">Estado</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100">
+                <tbody className="divide-y divide-slate-200">
                   {summaries.map((row) => (
                     <tr key={row.employeeId} className="hover:bg-slate-50">
-                      <td className="p-3 font-mono font-bold">{row.employeeCode}</td>
+                      <td className="p-3 font-mono font-bold text-slate-950">{row.employeeCode}</td>
                       <td className="p-3">
-                        <div className="font-semibold text-slate-900">{row.employeeName}</div>
-                        <div className="text-[11px] font-mono text-slate-500">{row.employeeCurp}</div>
+                        <div className="font-bold text-slate-950">{row.employeeName}</div>
+                        <div className="text-[11px] font-mono font-medium text-slate-700">{row.employeeCurp}</div>
                       </td>
-                      <td className="p-3 text-slate-700">{row.branchName}</td>
+                      <td className="p-3 font-medium text-slate-900">{row.branchName}</td>
                       <td className="p-3">
                         <span
                           className={[
-                            'px-2 py-0.5 rounded-full text-[11px] font-semibold',
+                            'px-2 py-0.5 rounded-full text-[11px] font-bold',
                             row.scheme === 'overtime_bonus'
-                              ? 'bg-blue-100 text-blue-800'
-                              : 'bg-emerald-100 text-emerald-800',
+                              ? 'bg-blue-100 text-blue-900'
+                              : 'bg-emerald-100 text-emerald-900',
                           ].join(' ')}
                         >
                           {row.scheme === 'overtime_bonus' ? 'Horas Extra' : 'Reducida'}
                         </span>
                       </td>
-                      <td className="p-3 font-mono">{row.entryTime ?? '—'}</td>
-                      <td className="p-3 font-mono">{row.lunchMinutes ? `${row.lunchMinutes}m` : '—'}</td>
-                      <td className="p-3 font-mono">{row.exitTime ?? '—'}</td>
-                      <td className="p-3 font-mono font-semibold text-emerald-700">
+                      <td className="p-3 font-mono font-semibold text-slate-900">{row.entryTime ?? '—'}</td>
+                      <td className="p-3 font-mono font-semibold text-slate-900">{row.lunchMinutes ? `${row.lunchMinutes}m` : '—'}</td>
+                      <td className="p-3 font-mono font-semibold text-slate-900">{row.exitTime ?? '—'}</td>
+                      <td className="p-3 font-mono font-bold text-emerald-800">
                         {row.ordinaryHours}h
                       </td>
-                      <td className="p-3 font-mono font-semibold text-blue-700">
+                      <td className="p-3 font-mono font-bold text-blue-800">
                         {row.overtimeHours}h
                       </td>
-                      <td className="p-3 capitalize font-semibold text-slate-700">
+                      <td className="p-3 capitalize font-bold text-slate-900">
                         {row.status.replace('_', ' ')}
                       </td>
                     </tr>
@@ -462,38 +644,38 @@ export default function AdminStpsPage() {
           <div className="space-y-6">
             <form
               onSubmit={handleCreateEmployee}
-              className="bg-white rounded-2xl border border-slate-200 p-4 space-y-3"
+              className="bg-white rounded-2xl border border-slate-300 p-4 space-y-3"
             >
-              <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+              <h2 className="text-sm font-bold text-slate-950 flex items-center gap-2">
                 <UserPlus className="w-4 h-4" /> Alta de Trabajador (Datos obligatorios DOF)
               </h2>
-              <div className="grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+              <div className="grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-7 gap-2.5">
                 <input
                   value={newCode}
                   onChange={(e) => setNewCode(e.target.value)}
                   placeholder="Cédula (BS-007)"
-                  className="h-9 rounded-xl border border-slate-300 px-3 text-xs uppercase"
+                  className="h-9 rounded-xl border border-slate-400 px-3 text-xs font-semibold text-slate-950 placeholder:text-slate-600 uppercase"
                   required
                 />
                 <input
                   value={newName}
                   onChange={(e) => setNewName(e.target.value)}
                   placeholder="Nombre completo"
-                  className="h-9 rounded-xl border border-slate-300 px-3 text-xs"
+                  className="h-9 rounded-xl border border-slate-400 px-3 text-xs font-semibold text-slate-950 placeholder:text-slate-600"
                   required
                 />
                 <input
                   value={newCurp}
                   onChange={(e) => setNewCurp(e.target.value)}
-                  placeholder="CURP (18 caracteres)"
+                  placeholder="CURP (18 chars)"
                   maxLength={18}
-                  className="h-9 rounded-xl border border-slate-300 px-3 text-xs uppercase"
+                  className="h-9 rounded-xl border border-slate-400 px-3 text-xs font-semibold text-slate-950 placeholder:text-slate-600 uppercase"
                   required
                 />
                 <select
                   value={newBranch}
                   onChange={(e) => setNewBranch(e.target.value)}
-                  className="h-9 rounded-xl border border-slate-300 px-2.5 text-xs bg-white"
+                  className="h-9 rounded-xl border border-slate-400 px-2.5 text-xs font-semibold text-slate-950 bg-white"
                 >
                   {branches.map((b) => (
                     <option key={b.id} value={b.id}>
@@ -504,22 +686,28 @@ export default function AdminStpsPage() {
                 <select
                   value={newScheme}
                   onChange={(e) => setNewScheme(e.target.value as WorkScheme)}
-                  className="h-9 rounded-xl border border-slate-300 px-2.5 text-xs bg-white"
+                  className="h-9 rounded-xl border border-slate-400 px-2.5 text-xs font-semibold text-slate-950 bg-white"
                 >
                   <option value="reduced">Jornada Reducida</option>
                   <option value="overtime_bonus">Horas Extra / Bono</option>
                 </select>
+                <input
+                  value={newPin}
+                  onChange={(e) => setNewPin(e.target.value)}
+                  placeholder="PIN (1234)"
+                  className="h-9 rounded-xl border border-slate-400 px-3 text-xs font-semibold text-slate-950"
+                />
                 <div className="flex gap-2">
                   <input
                     type="number"
                     value={newWeeklyLimit}
                     onChange={(e) => setNewWeeklyLimit(e.target.value)}
-                    className="w-16 h-9 rounded-xl border border-slate-300 px-2 text-xs"
+                    className="w-16 h-9 rounded-xl border border-slate-400 px-2 text-xs font-semibold text-slate-950"
                     title="Horas semanales"
                   />
                   <button
                     type="submit"
-                    className="flex-1 h-9 rounded-xl bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 cursor-pointer"
+                    className="flex-1 h-9 rounded-xl bg-slate-950 text-white text-xs font-bold hover:bg-slate-800 cursor-pointer"
                   >
                     Agregar
                   </button>
@@ -527,9 +715,9 @@ export default function AdminStpsPage() {
               </div>
             </form>
 
-            <div className="bg-white rounded-2xl border border-slate-200 overflow-x-auto">
+            <div className="bg-white rounded-2xl border border-slate-300 overflow-x-auto">
               <table className="w-full text-left border-collapse text-xs">
-                <thead className="bg-slate-100 text-slate-600 uppercase text-[11px]">
+                <thead className="bg-slate-200 text-slate-900 uppercase text-[11px] font-bold">
                   <tr>
                     <th className="p-3">Cédula</th>
                     <th className="p-3">Trabajador / CURP</th>
@@ -537,18 +725,18 @@ export default function AdminStpsPage() {
                     <th className="p-3">Esquema / Bono</th>
                     <th className="p-3">Tope Semanal</th>
                     <th className="p-3">Avance Semana</th>
-                    <th className="p-3">Dispositivo Antitrampa</th>
+                    <th className="p-3">Equipo / Ficha</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100">
+                <tbody className="divide-y divide-slate-200">
                   {employees.map((emp) => (
-                    <tr key={emp.id}>
-                      <td className="p-3 font-mono font-bold">{emp.employeeCode}</td>
+                    <tr key={emp.id} className={!emp.active ? 'opacity-60 bg-slate-50' : ''}>
+                      <td className="p-3 font-mono font-bold text-slate-950">{emp.employeeCode}</td>
                       <td className="p-3">
-                        <div className="font-semibold">{emp.name}</div>
-                        <div className="text-[11px] font-mono text-slate-500">{emp.curp}</div>
+                        <div className="font-bold text-slate-950">{emp.name}</div>
+                        <div className="text-[11px] font-mono font-medium text-slate-700">{emp.curp}</div>
                       </td>
-                      <td className="p-3">
+                      <td className="p-3 font-medium text-slate-900">
                         {branches.find((b) => b.id === emp.branchId)?.name ?? emp.branchId}
                       </td>
                       <td className="p-3">
@@ -557,7 +745,7 @@ export default function AdminStpsPage() {
                           onChange={(e) =>
                             void updateEmployee(emp.id, { scheme: e.target.value as WorkScheme })
                           }
-                          className="h-8 rounded-lg border border-slate-300 px-2 text-xs bg-white"
+                          className="h-8 rounded-lg border border-slate-400 px-2 text-xs font-semibold text-slate-950 bg-white"
                         >
                           <option value="reduced">Jornada Reducida</option>
                           <option value="overtime_bonus">Horas Extra / Bono</option>
@@ -571,7 +759,7 @@ export default function AdminStpsPage() {
                               weeklyLimitHours: Number(e.target.value),
                             })
                           }
-                          className="h-8 rounded-lg border border-slate-300 px-2 text-xs bg-white"
+                          className="h-8 rounded-lg border border-slate-400 px-2 text-xs font-semibold text-slate-950 bg-white"
                         >
                           <option value={46}>46 h/sem</option>
                           <option value={44}>44 h/sem</option>
@@ -582,27 +770,35 @@ export default function AdminStpsPage() {
                       <td className="p-3 font-mono">
                         <span
                           className={[
-                            'px-2 py-0.5 rounded-full text-[11px] font-semibold',
+                            'px-2 py-0.5 rounded-full text-[11px] font-bold',
                             (weeklyHoursByEmployee[emp.id] ?? 0) >= emp.weeklyLimitHours
-                              ? 'bg-blue-100 text-blue-800'
-                              : 'bg-slate-100 text-slate-700',
+                              ? 'bg-blue-100 text-blue-900'
+                              : 'bg-slate-200 text-slate-900',
                           ].join(' ')}
                         >
                           {weeklyHoursByEmployee[emp.id] ?? 0}h / {emp.weeklyLimitHours}h
                         </span>
                       </td>
                       <td className="p-3">
-                        {emp.boundDeviceId ? (
+                        <div className="flex flex-wrap items-center gap-1.5">
                           <button
                             type="button"
-                            onClick={() => void updateEmployee(emp.id, { resetDevice: true })}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-rose-50 text-slate-700 hover:text-rose-700 text-[11px] font-semibold cursor-pointer"
+                            onClick={() => setEditingEmp({ ...emp })}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-950 text-white hover:bg-slate-800 text-[11px] font-bold cursor-pointer"
                           >
-                            <Smartphone className="w-3.5 h-3.5" /> Desvincular ({emp.boundDeviceId})
+                            <Edit3 className="w-3 h-3" /> Editar ficha
                           </button>
-                        ) : (
-                          <span className="text-[11px] text-slate-400">Sin vincular</span>
-                        )}
+                          {emp.boundDeviceId && (
+                            <button
+                              type="button"
+                              onClick={() => void updateEmployee(emp.id, { resetDevice: true })}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-200 hover:bg-rose-100 text-slate-900 hover:text-rose-900 text-[11px] font-bold cursor-pointer"
+                              title={`Desvincular ${emp.boundDeviceId}`}
+                            >
+                              <Smartphone className="w-3 h-3" /> Desvincular
+                            </button>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   ))}
@@ -614,18 +810,18 @@ export default function AdminStpsPage() {
 
         {/* Tab 3: 15-day Incidents */}
         {tab === 'incidents' && (
-          <div className="bg-white rounded-2xl border border-slate-200 divide-y divide-slate-100">
+          <div className="bg-white rounded-2xl border border-slate-300 divide-y divide-slate-200">
             {incidents.length === 0 ? (
-              <p className="p-6 text-xs text-slate-500">No hay aclaraciones o incidencias.</p>
+              <p className="p-6 text-xs font-medium text-slate-700">No hay aclaraciones o incidencias.</p>
             ) : (
               incidents.map((inc) => (
                 <div key={inc.id} className="p-4 flex flex-wrap items-center justify-between gap-3">
                   <div>
-                    <p className="text-sm font-semibold text-slate-900">
+                    <p className="text-sm font-bold text-slate-950">
                       {inc.employeeName}{' '}
-                      <span className="text-xs font-mono text-slate-500">({inc.employeeCurp})</span>
+                      <span className="text-xs font-mono text-slate-700">({inc.employeeCurp})</span>
                     </p>
-                    <p className="text-xs text-slate-600 mt-0.5">
+                    <p className="text-xs font-medium text-slate-800 mt-0.5">
                       <strong>{inc.dateStr}</strong> · {inc.type.replace('_', ' ')} — {inc.description}
                     </p>
                   </div>
@@ -635,20 +831,20 @@ export default function AdminStpsPage() {
                         <button
                           type="button"
                           onClick={() => void resolveIncident(inc.id, 'approved')}
-                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-semibold cursor-pointer"
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-700 text-white text-xs font-bold cursor-pointer"
                         >
                           <Check className="w-3.5 h-3.5" /> Aprobar
                         </button>
                         <button
                           type="button"
                           onClick={() => void resolveIncident(inc.id, 'rejected')}
-                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-rose-600 text-white text-xs font-semibold cursor-pointer"
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-rose-700 text-white text-xs font-bold cursor-pointer"
                         >
                           <X className="w-3.5 h-3.5" /> Rechazar
                         </button>
                       </>
                     ) : (
-                      <span className="text-xs font-bold uppercase px-2.5 py-1 rounded-full bg-slate-100 text-slate-700">
+                      <span className="text-xs font-bold uppercase px-2.5 py-1 rounded-full bg-slate-200 text-slate-900">
                         {inc.status}
                       </span>
                     )}
@@ -665,27 +861,27 @@ export default function AdminStpsPage() {
             {branches.map((b) => (
               <div
                 key={b.id}
-                className="bg-white rounded-2xl border border-slate-200 p-4 flex flex-col items-center text-center gap-3"
+                className="bg-white rounded-2xl border border-slate-300 p-4 flex flex-col items-center text-center gap-3"
               >
                 <div>
-                  <h3 className="font-bold text-sm text-slate-900">{b.name}</h3>
-                  <p className="text-[11px] text-slate-500 mt-0.5">{b.address}</p>
+                  <h3 className="font-bold text-sm text-slate-950">{b.name}</h3>
+                  <p className="text-[11px] font-medium text-slate-700 mt-0.5">{b.address}</p>
                 </div>
                 {qrDataUrls[b.id] ? (
                   /* eslint-disable-next-line @next/next/no-img-element */
                   <img
                     src={qrDataUrls[b.id]}
                     alt={`QR ${b.name}`}
-                    className="w-44 h-44 rounded-xl border border-slate-200"
+                    className="w-44 h-44 rounded-xl border border-slate-300"
                   />
                 ) : (
-                  <div className="w-44 h-44 bg-slate-100 rounded-xl animate-pulse" />
+                  <div className="w-44 h-44 bg-slate-200 rounded-xl animate-pulse" />
                 )}
                 {qrDataUrls[b.id] && (
                   <a
                     href={qrDataUrls[b.id]}
                     download={`QR-Checador-${b.id}.png`}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-900 text-white text-xs font-semibold"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-950 text-white text-xs font-bold"
                   >
                     <Download className="w-3.5 h-3.5" /> Descargar PNG
                   </a>
@@ -699,56 +895,202 @@ export default function AdminStpsPage() {
         {tab === 'employer' && employer && (
           <form
             onSubmit={saveEmployer}
-            className="bg-white rounded-2xl border border-slate-200 p-5 max-w-xl space-y-3"
+            className="bg-white rounded-2xl border border-slate-300 p-5 max-w-xl space-y-3"
           >
-            <h2 className="text-sm font-bold text-slate-900">
+            <h2 className="text-sm font-bold text-slate-950">
               Datos del Empleador (Requeridos en reportes STPS)
             </h2>
             <div className="space-y-2.5 text-xs">
               <div>
-                <label className="block font-semibold text-slate-600 mb-1">Razón Social</label>
+                <label className="block font-bold text-slate-800 mb-1">Razón Social</label>
                 <input
                   value={employer.razonSocial}
                   onChange={(e) => setEmployer({ ...employer, razonSocial: e.target.value })}
-                  className="w-full h-9 rounded-xl border border-slate-300 px-3"
+                  className="w-full h-9 rounded-xl border border-slate-400 px-3 font-medium text-slate-950"
                 />
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block font-semibold text-slate-600 mb-1">RFC</label>
+                  <label className="block font-bold text-slate-800 mb-1">RFC</label>
                   <input
                     value={employer.rfc}
                     onChange={(e) => setEmployer({ ...employer, rfc: e.target.value })}
-                    className="w-full h-9 rounded-xl border border-slate-300 px-3 uppercase"
+                    className="w-full h-9 rounded-xl border border-slate-400 px-3 font-medium text-slate-950 uppercase"
                   />
                 </div>
                 <div>
-                  <label className="block font-semibold text-slate-600 mb-1">Registro Patronal</label>
+                  <label className="block font-bold text-slate-800 mb-1">Registro Patronal</label>
                   <input
                     value={employer.registroPatronal}
                     onChange={(e) => setEmployer({ ...employer, registroPatronal: e.target.value })}
-                    className="w-full h-9 rounded-xl border border-slate-300 px-3 uppercase"
+                    className="w-full h-9 rounded-xl border border-slate-400 px-3 font-medium text-slate-950 uppercase"
                   />
                 </div>
               </div>
               <div>
-                <label className="block font-semibold text-slate-600 mb-1">Domicilio Fiscal</label>
+                <label className="block font-bold text-slate-800 mb-1">Domicilio Fiscal</label>
                 <input
                   value={employer.domicilioFiscal}
                   onChange={(e) => setEmployer({ ...employer, domicilioFiscal: e.target.value })}
-                  className="w-full h-9 rounded-xl border border-slate-300 px-3"
+                  className="w-full h-9 rounded-xl border border-slate-400 px-3 font-medium text-slate-950"
                 />
               </div>
             </div>
             <button
               type="submit"
-              className="px-4 h-9 rounded-xl bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 cursor-pointer"
+              className="px-4 h-9 rounded-xl bg-slate-950 text-white text-xs font-bold hover:bg-slate-800 cursor-pointer"
             >
               Guardar datos patronales
             </button>
           </form>
         )}
       </main>
+
+      {/* Edit Employee Modal */}
+      {editingEmp && (
+        <div className="fixed inset-0 z-50 bg-slate-950/70 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleSaveEditedEmployee}
+            className="bg-white rounded-2xl border border-slate-300 max-w-lg w-full p-5 space-y-4 shadow-xl"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-bold text-base text-slate-950">
+                Editar ficha · {editingEmp.name}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setEditingEmp(null)}
+                className="text-slate-700 hover:text-slate-950 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+              <div>
+                <label className="block font-bold text-slate-800 mb-1">Cédula / Código</label>
+                <input
+                  value={editingEmp.employeeCode}
+                  onChange={(e) =>
+                    setEditingEmp({ ...editingEmp, employeeCode: e.target.value.toUpperCase() })
+                  }
+                  className="w-full h-9 rounded-xl border border-slate-400 px-3 font-semibold text-slate-950 uppercase"
+                  required
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-slate-800 mb-1">PIN / Contraseña</label>
+                <input
+                  value={editingEmp.pin ?? '1234'}
+                  onChange={(e) => setEditingEmp({ ...editingEmp, pin: e.target.value })}
+                  className="w-full h-9 rounded-xl border border-slate-400 px-3 font-semibold text-slate-950"
+                  required
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block font-bold text-slate-800 mb-1">Nombre completo</label>
+                <input
+                  value={editingEmp.name}
+                  onChange={(e) => setEditingEmp({ ...editingEmp, name: e.target.value })}
+                  className="w-full h-9 rounded-xl border border-slate-400 px-3 font-semibold text-slate-950"
+                  required
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-slate-800 mb-1">CURP</label>
+                <input
+                  value={editingEmp.curp}
+                  maxLength={18}
+                  onChange={(e) =>
+                    setEditingEmp({ ...editingEmp, curp: e.target.value.toUpperCase() })
+                  }
+                  className="w-full h-9 rounded-xl border border-slate-400 px-3 font-semibold text-slate-950 uppercase"
+                  required
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-slate-800 mb-1">Puesto / Categoría</label>
+                <input
+                  value={editingEmp.role}
+                  onChange={(e) => setEditingEmp({ ...editingEmp, role: e.target.value })}
+                  className="w-full h-9 rounded-xl border border-slate-400 px-3 font-semibold text-slate-950"
+                  required
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-slate-800 mb-1">Sucursal asignada</label>
+                <select
+                  value={editingEmp.branchId}
+                  onChange={(e) => setEditingEmp({ ...editingEmp, branchId: e.target.value })}
+                  className="w-full h-9 rounded-xl border border-slate-400 px-2.5 font-semibold text-slate-950 bg-white"
+                >
+                  {branches.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block font-bold text-slate-800 mb-1">Esquema / Bono</label>
+                <select
+                  value={editingEmp.scheme}
+                  onChange={(e) =>
+                    setEditingEmp({ ...editingEmp, scheme: e.target.value as WorkScheme })
+                  }
+                  className="w-full h-9 rounded-xl border border-slate-400 px-2.5 font-semibold text-slate-950 bg-white"
+                >
+                  <option value="reduced">Jornada Reducida</option>
+                  <option value="overtime_bonus">Horas Extra / Bono</option>
+                </select>
+              </div>
+              <div>
+                <label className="block font-bold text-slate-800 mb-1">Tope semanal (h)</label>
+                <input
+                  type="number"
+                  value={editingEmp.weeklyLimitHours}
+                  onChange={(e) =>
+                    setEditingEmp({
+                      ...editingEmp,
+                      weeklyLimitHours: Number(e.target.value) || 46,
+                    })
+                  }
+                  className="w-full h-9 rounded-xl border border-slate-400 px-3 font-semibold text-slate-950"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-slate-800 mb-1">Estado</label>
+                <select
+                  value={editingEmp.active ? 'active' : 'inactive'}
+                  onChange={(e) =>
+                    setEditingEmp({ ...editingEmp, active: e.target.value === 'active' })
+                  }
+                  className="w-full h-9 rounded-xl border border-slate-400 px-2.5 font-semibold text-slate-950 bg-white"
+                >
+                  <option value="active">Activo</option>
+                  <option value="inactive">Inactivo / Baja</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
+              <button
+                type="button"
+                onClick={() => setEditingEmp(null)}
+                className="px-4 h-9 rounded-xl border border-slate-400 text-xs font-bold text-slate-900 cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                className="px-4 h-9 rounded-xl bg-slate-950 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer"
+              >
+                Guardar cambios
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 }
